@@ -81,3 +81,37 @@ def test_workout_rejects_non_number() -> None:
             end="2026-12-14T06:10:00-03:00",  # type: ignore[arg-type]
             energy_kcal=[1],  # type: ignore[arg-type]
         )
+
+
+def test_columns_become_samples() -> None:
+    from health_sync.models import IngestPayload
+
+    p = IngestPayload.model_validate(
+        {
+            "steps_start": "2026-12-13T00:00:00-03:00\n2026-12-14T00:00:00-03:00",
+            "steps_end": "2026-12-13T23:59:59-03:00\n2026-12-14T23:59:59-03:00",
+            "steps_value": "8.432\n1200",
+            "steps_unit": "count\ncount",
+            "steps_source": 'iPhone de "F"\nWatch',
+            "hrv_start": "",
+            "hrv_end": "",
+            "hrv_value": "",
+            "sleep_start": "2026-12-14T01:00:00-03:00",
+            "sleep_end": "2026-12-14T02:00:00-03:00",
+            "sleep_value": "Essencial",
+            "workouts": [],
+        }
+    )
+    assert [s.type for s in p.samples] == ["steps", "steps", "sleep"]
+    assert p.samples[0].value == 8432.0
+    assert p.samples[0].source == 'iPhone de "F"'
+    assert p.samples[2].unit is None
+
+
+def test_columns_length_mismatch_rejected() -> None:
+    from health_sync.models import IngestPayload
+
+    with pytest.raises(ValidationError):
+        IngestPayload.model_validate(
+            {"hrv_start": "2026-12-14T01:00:00-03:00", "hrv_end": "", "hrv_value": "40"}
+        )
