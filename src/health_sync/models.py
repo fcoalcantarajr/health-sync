@@ -103,8 +103,69 @@ class Workout(BaseModel):
         return f"{self.start.isoformat()}|{self.activity}|{self.source or ''}"
 
 
+COLUMN_FIELDS = ("start", "end", "value", "unit", "source")
+SAMPLE_TYPES: tuple[str, ...] = ("steps", "resting_hr", "hrv", "sleep")
+
+
+def _column(raw: object) -> list[str]:
+    """One column sent by the Shortcut: list items joined by newlines."""
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [str(item).strip() for item in raw]
+    lines = str(raw).replace("\r\n", "\n").split("\n")
+    return [line.strip() for line in lines] if any(x.strip() for x in lines) else []
+
+
+def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
+    """Turn flat columns (`steps_start`, `steps_value`, ...) into sample dicts.
+
+    The Shortcut sends each Health field as one list joined by newlines, so it
+    needs no per-sample loop (loops in Shortcuts take minutes for a few hundred
+    samples). Row i of every column of a type is one sample.
+    """
+    samples: list[dict[str, object]] = []
+    for kind in SAMPLE_TYPES:
+        cols = {f: _column(data.get(f"{kind}_{f}")) for f in COLUMN_FIELDS}
+        rows = len(cols["start"])
+        if rows == 0:
+            continue
+        for field in ("end", "value"):
+            if len(cols[field]) != rows:
+                raise ValueError(f"{kind}_{field} has {len(cols[field])} rows, expected {rows}")
+        for field in ("unit", "source"):
+            if cols[field] and len(cols[field]) != rows:
+                raise ValueError(f"{kind}_{field} has {len(cols[field])} rows, expected {rows}")
+        for i in range(rows):
+            samples.append(
+                {
+                    "type": kind,
+                    "start": cols["start"][i],
+                    "end": cols["end"][i],
+                    "value": cols["value"][i],
+                    "unit": cols["unit"][i] if cols["unit"] else None,
+                    "source": cols["source"][i] if cols["source"] else None,
+                }
+            )
+    return samples
+
+
 class IngestPayload(BaseModel):
+    """Accepts `samples` (one object per sample) and/or flat columns per type."""
+
     model_config = ConfigDict(extra="ignore")
 
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _merge_columns(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        extra = columns_to_samples(data)
+        if not extra:
+            return data
+        merged = dict(data)
+        merged["samples"] = list(data.get("samples") or []) + extra
+        return merged
