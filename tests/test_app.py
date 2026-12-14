@@ -1,0 +1,139 @@
+import json
+
+import boto3
+import pytest
+from moto import mock_aws
+from starlette.testclient import TestClient
+
+from health_sync.app import Settings, build_app, create_app
+from health_sync.store import MemoryStore, S3Store
+
+INGEST = "ingest-secret"
+MCP = "mcp-secret"
+MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+PAYLOAD = {
+    "samples": [
+        {
+            "type": "resting_hr",
+            "start": "2026-12-14T07:00:00-03:00",
+            "end": "2026-12-14T07:00:00-03:00",
+            "value": "58",
+        }
+    ]
+}
+
+
+@pytest.fixture
+def client() -> TestClient:
+    app = build_app(Settings(ingest_token=INGEST, mcp_token=MCP), MemoryStore())
+    with TestClient(app) as c:
+        yield c
+
+
+def rpc(method: str, params: dict | None = None) -> str:
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params or {}})
+
+
+def test_health_is_public(client: TestClient) -> None:
+    assert client.get("/health").json() == {"status": "ok"}
+
+
+def test_ingest_auth_and_validation(client: TestClient) -> None:
+    assert client.post("/ingest", json=PAYLOAD).status_code == 401
+    bad = client.post("/ingest", json={"samples": [{"type": "x"}]}, headers=_auth(INGEST))
+    assert bad.status_code == 422
+    ok = client.post("/ingest", json=PAYLOAD, headers=_auth(INGEST))
+    assert ok.status_code == 200
+    assert ok.json() == {"ok": True, "samples": 1, "workouts": 0, "objects_written": 1}
+
+
+def test_ingest_rejects_huge_body(client: TestClient) -> None:
+    big = b"{" + b" " * (5 * 1024 * 1024 + 1) + b"}"
+    assert client.post("/ingest", content=big, headers=_auth(INGEST)).status_code == 413
+
+
+def test_mcp_requires_token(client: TestClient) -> None:
+    assert client.post("/mcp", content=rpc("tools/list"), headers=MCP_HEADERS).status_code == 401
+    wrong = {**MCP_HEADERS, **_auth("nope")}
+    assert client.post("/mcp", content=rpc("tools/list"), headers=wrong).status_code == 401
+    assert (
+        client.post("/k/nope/mcp", content=rpc("tools/list"), headers=MCP_HEADERS).status_code
+        == 401
+    )
+
+
+@pytest.mark.parametrize("via_path", [False, True])
+def test_mcp_tools(client: TestClient, via_path: bool) -> None:
+    client.post("/ingest", json=PAYLOAD, headers=_auth(INGEST))
+    url, headers = (
+        (f"/k/{MCP}/mcp", MCP_HEADERS) if via_path else ("/mcp", {**MCP_HEADERS, **_auth(MCP)})
+    )
+
+    listed = client.post(url, content=rpc("tools/list"), headers=headers)
+    assert listed.status_code == 200, listed.text
+    names = {t["name"] for t in listed.json()["result"]["tools"]}
+    assert names == {
+        "get_health_overview",
+        "get_daily_summary",
+        "get_sleep",
+        "get_workouts",
+        "get_trend",
+    }
+
+    called = client.post(
+        url,
+        content=rpc(
+            "tools/call", {"name": "get_daily_summary", "arguments": {"date": "2026-12-14"}}
+        ),
+        headers=headers,
+    )
+    result = called.json()["result"]
+    assert result["structuredContent"]["resting_hr_bpm"] == 58
+
+
+def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("INGEST_TOKEN", raising=False)
+    monkeypatch.delenv("MCP_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="INGEST_TOKEN"):
+        Settings.from_env()
+    monkeypatch.setenv("INGEST_TOKEN", "a")
+    monkeypatch.setenv("MCP_TOKEN", "b")
+    assert Settings.from_env() == Settings("a", "b", "America/Fortaleza")
+
+
+async def test_s3_store_and_create_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    with mock_aws():
+        await _s3_roundtrip(monkeypatch)
+
+
+async def _s3_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
+    boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="health-sync-test")
+    for k, v in {
+        "BUCKET": "health-sync-test",
+        "ENDPOINT": "https://s3.amazonaws.com",
+        "ACCESS_KEY_ID": "x",
+        "SECRET_ACCESS_KEY": "y",
+        "REGION": "us-east-1",
+        "INGEST_TOKEN": "a",
+        "MCP_TOKEN": "b",
+    }.items():
+        monkeypatch.setenv(k, v)
+    assert create_app() is not None
+
+    store = S3Store(
+        bucket="health-sync-test",
+        endpoint="https://s3.amazonaws.com",
+        access_key_id="x",
+        secret_access_key="y",
+        region="us-east-1",
+    )
+    assert await store.get_json("missing.json") is None
+    await store.put_json("a/1.json", {"v": 1})
+    await store.put_json("a/2.json", {"v": 2})
+    assert await store.get_json("a/1.json") == {"v": 1}
+    assert await store.list_keys("a/") == ["a/1.json", "a/2.json"]
+
+
+def _auth(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
