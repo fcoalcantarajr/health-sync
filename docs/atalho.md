@@ -68,6 +68,11 @@ O suporte a treinos no app Atalhos varia por versão do iOS. Se **Buscar Amostra
 ### 4. Automação
 Atalhos › Automação › **Hora do Dia** (ex.: 07:30 e 21:00) › **Executar Imediatamente** › Health Sync.
 
+## Segurança do token
+- O Atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.
+- Se vazar, gere outro no Railway (variável `INGEST_TOKEN`), espere o redeploy e cole o novo no Atalho.
+- O `INGEST_TOKEN` não abre o `/mcp` (e vice-versa).
+
 ## Problemas comuns
 
 | Sintoma | Causa provável |

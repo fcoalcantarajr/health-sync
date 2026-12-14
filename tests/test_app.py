@@ -51,24 +51,45 @@ def test_ingest_auth_and_validation(client: TestClient) -> None:
 def test_ingest_rejects_huge_body(client: TestClient) -> None:
     big = b"{" + b" " * (5 * 1024 * 1024 + 1) + b"}"
     assert client.post("/ingest", content=big, headers=_auth(INGEST)).status_code == 413
+    assert client.get("/health").status_code == 200
+
+
+def test_ingest_rejects_huge_streamed_body_without_length(client: TestClient) -> None:
+    def chunks():  # no Content-Length: sent as chunked transfer
+        for _ in range(6):
+            yield b" " * (1024 * 1024)
+
+    resp = client.post("/ingest", content=chunks(), headers=_auth(INGEST))
+    assert resp.status_code == 413
+    mcp = {**MCP_HEADERS, **_auth(MCP)}
+    overview = client.post(
+        "/mcp",
+        content=rpc("tools/call", {"name": "get_health_overview", "arguments": {}}),
+        headers=mcp,
+    )
+    assert overview.json()["result"]["structuredContent"]["status"] is None
 
 
 def test_mcp_requires_token(client: TestClient) -> None:
     assert client.post("/mcp", content=rpc("tools/list"), headers=MCP_HEADERS).status_code == 401
     wrong = {**MCP_HEADERS, **_auth("nope")}
     assert client.post("/mcp", content=rpc("tools/list"), headers=wrong).status_code == 401
-    assert (
-        client.post("/k/nope/mcp", content=rpc("tools/list"), headers=MCP_HEADERS).status_code
-        == 401
-    )
 
 
-@pytest.mark.parametrize("via_path", [False, True])
-def test_mcp_tools(client: TestClient, via_path: bool) -> None:
+def test_tokens_are_not_interchangeable(client: TestClient) -> None:
+    ingest_on_mcp = {**MCP_HEADERS, **_auth(INGEST)}
+    assert client.post("/mcp", content=rpc("tools/list"), headers=ingest_on_mcp).status_code == 401
+    assert client.post("/ingest", json=PAYLOAD, headers=_auth(MCP)).status_code == 401
+
+
+def test_token_in_path_is_not_accepted(client: TestClient) -> None:
+    resp = client.post(f"/k/{MCP}/mcp", content=rpc("tools/list"), headers=MCP_HEADERS)
+    assert resp.status_code in (401, 404)
+
+
+def test_mcp_tools(client: TestClient) -> None:
     client.post("/ingest", json=PAYLOAD, headers=_auth(INGEST))
-    url, headers = (
-        (f"/k/{MCP}/mcp", MCP_HEADERS) if via_path else ("/mcp", {**MCP_HEADERS, **_auth(MCP)})
-    )
+    url, headers = "/mcp", {**MCP_HEADERS, **_auth(MCP)}
 
     listed = client.post(url, content=rpc("tools/list"), headers=headers)
     assert listed.status_code == 200, listed.text

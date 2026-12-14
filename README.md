@@ -23,7 +23,7 @@ Reenviar os mesmos dados é seguro: cada amostra tem chave `início|fim|origem` 
 
 - `GET /health` — público.
 - `POST /ingest` — `Authorization: Bearer $INGEST_TOKEN`. Corpo até 5 MB. Formato em [docs/atalho.md](docs/atalho.md).
-- `/mcp` — `Authorization: Bearer $MCP_TOKEN`, ou `/k/$MCP_TOKEN/mcp` para clientes que não mandam cabeçalho (menos seguro: o token fica na URL e em logs).
+- `/mcp` — só `Authorization: Bearer $MCP_TOKEN` (no claude.ai: conector personalizado, autenticação "API key" enviada como Bearer). Token na URL não é aceito.
 
 Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_sleep`, `get_workouts`, `get_trend`.
 

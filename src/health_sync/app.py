@@ -59,31 +59,38 @@ def _bearer_ok(header: str | None, token: str) -> bool:
 
 
 class McpAuth:
-    """Guards /mcp. Accepts `Authorization: Bearer <MCP_TOKEN>`, or the token as a
-    path prefix (`/k/<MCP_TOKEN>/mcp`) for clients that cannot send headers."""
+    """Guards /mcp with `Authorization: Bearer <MCP_TOKEN>`."""
 
     def __init__(self, app: ASGIApp, token: str) -> None:
         self._app = app
         self._token = token
-        self._prefix = f"/k/{token}"
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self._app(scope, receive, send)
-            return
-        path: str = scope["path"]
-        if path.startswith("/k/"):
-            if not hmac.compare_digest(path[: len(self._prefix)], self._prefix):
-                await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
-                return
-            scope = dict(scope, path=path[len(self._prefix) :] or "/")
-            scope["raw_path"] = scope["path"].encode()
-        elif path.startswith("/mcp"):
+        if scope["type"] == "http" and scope["path"].startswith("/mcp"):
             headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
             if not _bearer_ok(headers.get("authorization"), self._token):
                 await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
                 return
         await self._app(scope, receive, send)
+
+
+class PayloadTooLarge(Exception):
+    pass
+
+
+async def read_limited(request: Request, limit: int) -> bytes:
+    """Read the body in chunks, aborting as soon as it exceeds `limit` bytes."""
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > limit:
+        raise PayloadTooLarge
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise PayloadTooLarge
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def build_app(settings: Settings, store: Store) -> ASGIApp:
@@ -153,8 +160,9 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
     async def ingest(request: Request) -> Response:
         if not _bearer_ok(request.headers.get("authorization"), settings.ingest_token):
             return JSONResponse({"error": "unauthorized"}, 401)
-        body = await request.body()
-        if len(body) > MAX_INGEST_BYTES:
+        try:
+            body = await read_limited(request, MAX_INGEST_BYTES)
+        except PayloadTooLarge:
             return JSONResponse({"error": "payload too large"}, 413)
         try:
             payload = IngestPayload.model_validate_json(body)
