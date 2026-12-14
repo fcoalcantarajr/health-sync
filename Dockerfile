@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:0.11-python3.12-bookworm-slim
+FROM ghcr.io/astral-sh/uv:0.11-python3.12-trixie-slim
 
 WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_NO_DEV=1 PYTHONUNBUFFERED=1
