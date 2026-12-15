@@ -166,3 +166,50 @@ Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "No
 | "Nenhuma Amostra Encontrada" | Tipo não reconhecido pelo iPhone (escolha na lista), permissão de leitura desligada em Ajustes › Saúde › Atalhos, ou nenhum dado no período |
 | Nada chega de madrugada | O iOS pode bloquear o Saúde com o iPhone travado; a próxima execução cobre a janela de 3 dias |
 | Passos acima do app Saúde | Problema conhecido: o servidor ainda soma iPhone e Watch quando os dois contam ao mesmo tempo |
+
+## Tipos e formatos esperados
+
+Use a chave no JSON e o nome em inglês no arquivo do atalho. Os nomes em português ajudam a localizar a opção no aparelho e podem variar com o iOS. O catálogo descreve o contrato do servidor. A presença de uma linha não garante que o Atalhos ofereça aquela busca.
+
+Os exemplos são fictícios. A unidade é a da consulta. O envio pode usar outra unidade aceita em `metrics.py`, como metros para distância ou `count/min` para frequência cardíaca. Para eventos, o servidor conta registros. Para atenção plena, calcula o intervalo entre início e fim. Os percentuais esperados vão de 0 a 100. Confira a escala antes de habilitar um tipo novo.
+
+| Chave | Nome no arquivo | Nome esperado no iPhone | Exemplo | Unidade na consulta |
+|---|---|---|---|---|
+| `steps` | Steps | Passos | 120 | count |
+| `distance` | Walking + Running Distance | Distância a Pé + Correndo | 0,7 | km |
+| `flights` | Flights Climbed | Lances de Escada | 2 | count |
+| `active_energy` | Active Energy | Energia Ativa | 15,2 | kcal |
+| `basal_energy` | Resting Energy | Energia de Repouso | 42 | kcal |
+| `exercise_min` | Exercise Minutes | Minutos de Exercício | 10 | min |
+| `stand_min` | Stand Minutes | Minutos em Pé | 4 | min |
+| `stand_hours` | Stand Hours | Horas em Pé | Ficou em pé ou Ocioso | hours |
+| `daylight_min` | Time In Daylight | Tempo de Exposição à Luz do Sol | 30 | min |
+| `mindful_min` | Mindful Minutes | Minutos de Atenção Plena | intervalo de 5 min | min |
+| `heart_rate` | Heart Rate | Frequência Cardíaca | 90 | bpm |
+| `resting_hr` | Resting Heart Rate | Frequência Cardíaca Média em Repouso | 61 | bpm |
+| `walking_hr` | Walking Heart Rate Average | Frequência Cardíaca Média em Caminhada | 98 | bpm |
+| `hrv` | Heart Rate Variability | Variabilidade de frequência cardíaca | 43,2 | ms |
+| `respiratory_rate` | Respiratory Rate | Frequência Respiratória | 15 | breaths/min |
+| `oxygen` | Blood Oxygen | Oxigênio no Sangue | 97 | % |
+| `wrist_temp` | Wrist Temperature | Temperatura do Pulso | 35,3 | °C |
+| `vo2max` | Cardio Fitness | Preparo Cardiorrespiratório | 36,4 | mL/kg/min |
+| `breathing_disturbances` | Breathing Disturbances | Distúrbios Respiratórios | 2 | count |
+| `weight` | Weight | Peso | 70,2 | kg |
+| `body_fat` | Body Fat Percentage | Percentual de Gordura Corporal | 22,5 | % |
+| `bmi` | Body Mass Index | Índice de Massa Corporal | 23,4 | kg/m2 |
+| `lean_mass` | Lean Body Mass | Massa Corporal Magra | 54 | kg |
+| `env_audio` | Environmental Sound Levels | Níveis de Som Ambiental | 63 | dBA |
+| `sound_reduction` | Environmental Sound Reduction | Redução de som ambiente | 8 | dBA |
+| `headphone_audio` | Headphone Audio Levels | Níveis dos Fones de Ouvido | 70 | dBA |
+| `noise_events` | Noise Notifications | Notificações de Ruído | um evento | count |
+| `high_hr_events` | High Heart Rate Notifications | Notificações de Frequência Cardíaca Alta | um evento | count |
+| `walking_steadiness` | Walking Steadiness | Estabilidade ao Caminhar | 92 | % |
+| `walking_asymmetry` | Walking Asymmetry | Assimetria ao Caminhar | 3,5 | % |
+| `double_support` | Double Support Time | Tempo de Apoio Duplo | 25 | % |
+| `walking_speed` | Walking Speed | Velocidade de Caminhada | 4,7 | km/h |
+| `step_length` | Walking Step Length | Comprimento do Passo ao Caminhar | 68 | cm |
+| `six_minute_walk` | Six-Minute Walk | Caminhada de Seis Minutos | 485 | m |
+| `stair_up_speed` | Stair Speed: Up | Velocidade em Escadas: Subida | 0,5 | m/s |
+| `stair_down_speed` | Stair Speed: Down | Velocidade em Escadas: Descida | 0,6 | m/s |
+| `physical_effort` | Physical Effort | Esforço Físico | 4,2 | MET |
+| `sleep` | Sleep | Sono | Essencial, Profundo, REM, Sem Dormir ou Na Cama | min |
