@@ -13,6 +13,7 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | `src/health_sync/models.py` | payload, números em formato pt-BR, ingest em colunas |
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
+| `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos |
 | `docs/atalho.md` | como montar o Atalho no iPhone |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
@@ -31,7 +32,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 
 ## Regras
 
-- **O repositório é público.** Nunca faça commit de dados reais de saúde, tokens, nomes de aparelhos, IDs ou URLs internas do Railway, nem de dados pessoais. Os testes usam dados sintéticos.
+- **O repositório é público.** Nunca faça commit de dados reais de saúde, tokens, nomes de aparelhos, IDs ou URLs internas do Railway, nem de dados pessoais. Os testes usam dados sintéticos. A lista de tipos que a pessoa não tem (`local/skip-types.txt`) e o `.shortcut` gerado também são pessoais: o git os ignora.
 - **Segredos** (`INGEST_TOKEN`, `MCP_TOKEN`, credenciais do bucket): nunca imprima nem grave em arquivo. Quando precisar deles, leia dentro do processo (por exemplo, a saída de `railway variables --kv` consumida pelo próprio script).
 - Toda mudança de comportamento vem com teste em `tests/`.
 - Python 3.12, ruff com linha de 100 colunas, tipagem completa (mypy).
@@ -45,8 +46,9 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias. Os rótulos de "hora em pé" ficam em `_STOOD`, e qualquer outro conta como hora parada.
 - **Unidades:** um tipo conhece a unidade que as ferramentas mostram e as da tabela dele em `metrics.py`, com a grafia do HealthKit (`mL/min·kg`, `degC`). Amostra sem unidade vale como a do tipo. Leitura em outra unidade fica fora da conta do dia, aparece como veio em `get_samples` e `get_latest`, e faz `get_health_overview` citar o tipo em `unknown_units` enquanto estiver no bucket. Para o serviço aprender uma unidade, basta uma entrada na tabela: a conversão é na leitura, então vale também para o que já está guardado.
 - **Percentuais:** o HealthKit guarda 15,2% como `0.152`. Se o iPhone também mandar assim (#13), troque o fator de `_PCT` para `100.0`. Não adivinhe pelo tamanho do número: `0.5` pode ser meio por cento.
+- **Dia que já tem agregado:** dias antigos podem ter uma só amostra sem origem, que vale pelo dia inteiro (soma nos passos, média na VFC). No primeiro dia de um envio com `<tipo>_complete` ela fica, e as amostras desse dia são ignoradas, porque o envio pode ter começado no meio dele. Nos dias seguintes, as amostras tomam o lugar dela.
 - **Tipos noturnos** (temperatura do pulso e distúrbios respiratórios) contam na noite em que terminam, como o sono.
-- **Passos:** o iPhone e o Watch registram a mesma caminhada, e o total do dia conta uma vez só, como o HealthKit (`merged_sum`). Ele não compara amostras: corta o dia em janelas fixas de 15 minutos do relógio (`mergeGranularity` de 900 s no calculador dele) e, em cada uma, conta só a fonte de maior prioridade que tem alguma amostra ali, mesmo que a outra tenha contado mais.
+- **Passos:** o iPhone e o Watch registram a mesma caminhada, e o total do dia conta uma vez só, segundo a regra em teste (`merged_sum`). Ele não compara amostras: corta o dia em janelas fixas de 15 minutos do relógio e, em cada uma, conta só a fonte de maior prioridade que tem alguma amostra ali, mesmo que a outra tenha contado mais.
   - A ordem é Watch, iPhone e depois o resto, tirada do nome da origem, porque o atalho não manda a ordem do app (Passos › Fontes de Dados e Acesso). Um Watch com nome sem "Watch" vai para o fim da fila.
   - Uma amostra que passa de uma janela para outra, ou da meia-noite, é dividida pelo tempo. Por isso ler um dia também abre o arquivo da véspera.
   - `get_samples` mostra as amostras dos dois aparelhos: somá-las não dá o total do dia.
@@ -55,12 +57,13 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - **Som ambiente e dos fones:** decibel é uma escala logarítmica, então a média do dia é a da energia do som, e cada leitura pesa o tempo que durou (`equivalent_level`): uma hora a 60 dB e uma a 80 dB dão 77 dB, não 70. Leitura sem duração conta como 1 segundo. O HealthKit agrega assim esses dois tipos e também `sound_reduction`, que aqui segue a média comum por decisão da #17; a #23 confere com o app Saúde.
 - **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
-  - Passos: a regra acima bateu com o app Saúde nos três dias conferidos (erro de até 0,1%), mas falta confirmar em mais dias (#18). O histórico carregado de uma vez veio em totais diários sem origem: ali não dá para separar iPhone e Watch, e o total continua como veio.
+  - Passos: falta comparar a regra com o app Saúde nos dias de confirmação (#18). O histórico carregado de uma vez veio em totais diários sem origem: ali não dá para separar iPhone e Watch, e o total continua como veio.
 - **Referência de verdade é o app Saúde no iPhone.** Outros conectores de saúde podem estar desatualizados.
 
 ## Atalho do iOS (vive no iPhone, fora do repo)
 
-- Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Inclua só tipos que a pessoa tem e use uma janela em que sempre exista ao menos uma amostra.
+- Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Por isso o atalho gerado busca as amostras mais novas de 10 anos, e os tipos que a pessoa não tem ficam de fora em `local/skip-types.txt`.
+- O atalho com todos os tipos sai de `uv run python -m health_sync.shortcut --url … --out …`. Não o edite no iPhone: mude o gerador, aumente `VERSION` e peça ao dono para importar de novo. `get_health_overview` mostra a versão que enviou por último.
 - O app Atalhos precisa de permissão para ler cada tipo (app Saúde › foto › Apps › Atalhos). Sem ela, a busca também vem vazia.
 - Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono** na lista; dentro do plist o valor é `Sleep` (como `Steps`, `Resting Heart Rate` e `Heart Rate Variability`).
 - Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`. Veja as armadilhas em [docs/atalho.md](docs/atalho.md).
