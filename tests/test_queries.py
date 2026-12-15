@@ -651,3 +651,17 @@ async def test_heart_rate_during_workouts(service: HealthService) -> None:
     # a four-hour workout is thinned to at most 120 points
     assert by_activity["Trilha"]["minutes_per_point"] == 2
     assert by_activity["Trilha"]["series"] == [{"minute": 60, "bpm": 110.0}]
+
+
+async def test_overview_indexes_history_before_the_first_new_upload(store: MemoryStore) -> None:
+    old = sample("weight", at(12, 8), 5, unit="arroba")
+    await upload(HealthService(store, TZ), old)
+    await store.put_json("meta/status.json", {"by_type": {}})
+    before = store.objects.copy()
+    service = HealthService(store, TZ)
+    assert await unknown_units(service) == {"weight": ["arroba"]}
+    assert store.objects == before
+    await upload(service, sample("weight", at(15, 8), 75, unit="kg"))
+    assert await unknown_units(HealthService(store, TZ)) == {"weight": ["arroba"]}
+    await upload(service, {**old, "unit": "kg"})
+    assert await unknown_units(service) == {}

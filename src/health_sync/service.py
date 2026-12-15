@@ -4,7 +4,7 @@ Layout in the bucket (one JSON object per metric per local day):
 
     samples/<type>/<YYYY-MM-DD>.json   {sample_key: sample}
     workouts/<YYYY-MM-DD>.json         {workout_key: workout}
-    meta/status.json                   last ingest info, objects with an unknown unit
+    meta/status.json                   last ingest info, unit checks per sample object
     meta/goals.json                    {metric: {local date it took effect: goal}}
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
@@ -298,6 +298,7 @@ class HealthService:
         self._tz = tz
         self._lock = asyncio.Lock()
         self._gate = asyncio.Semaphore(IO_CONCURRENCY)
+        self._legacy_units: dict[str, list[str]] = {}
 
     def today(self) -> date:
         return datetime.now(self._tz).date()
@@ -445,8 +446,11 @@ class HealthService:
                 | {kind: {"at": at, "samples": n} for kind, n in counts.items()},
             }
             # Per object, so that an upload only speaks for the days it touched.
-            flagged = status.get("unknown_units", {}) | unknown
-            status["unknown_units"] = {key: units for key, units in flagged.items() if units}
+            # Keep empty checks too, to distinguish a known unit from an unindexed day.
+            flagged = self._legacy_units | status.get("unknown_units", {}) | unknown
+            status["unknown_units"] = {
+                key: units for key, units in flagged.items() if key.startswith("samples/")
+            }
         if payload.sync_finished:
             status["last_full_sync_at"] = at
         async with self._gate:
@@ -778,11 +782,22 @@ class HealthService:
             **({"goals": goals_met} if goals_met else {}),
         }
 
+    async def _check_legacy_units(self, key: str) -> None:
+        stored = await self._get(key)
+        self._legacy_units[key] = unknown_units((stored or {}).values())
+
     async def overview(self) -> dict[str, Any]:
         metrics = list(METRICS.values())
         listed = await _gather(self._list(f"samples/{m.key}/") for m in metrics)
         status = await self._get("meta/status.json")
         flagged = status.pop("unknown_units", {}) if status else {}
+        # Older uploads predate the index. MCP reads never write to the bucket.
+        # Cache those checks until the next ingest persists them. Newer uploads win.
+        missing = [
+            k for keys in listed for k in keys if k not in flagged and k not in self._legacy_units
+        ]
+        await _gather(self._check_legacy_units(key) for key in missing)
+        flagged = self._legacy_units | flagged
         coverage: dict[str, Any] = {}
         unknown: dict[str, list[str]] = {}
         for metric, keys in zip(metrics, listed, strict=True):
