@@ -4,9 +4,11 @@ O health-sync existe para substituir o HealthAPI, um app que lê o Apple Health 
 
 ## Situação
 
-- **No ar:** chega do iPhone todo dia e aparece no Claude.
-- **Servidor pronto:** o serviço guarda e mostra, mas o atalho do iPhone ainda não envia.
+- **No ar:** o atalho envia e o servidor mostra.
+- **Servidor pronto:** o servidor guarda e mostra, mas o atalho ainda não envia.
 - **Falta:** ainda não dá para receber ou mostrar.
+
+A situação fala do que o software faz, não de quais dados uma pessoa tem.
 
 ### Ferramentas
 
@@ -19,8 +21,8 @@ O health-sync existe para substituir o HealthAPI, um app que lê o Apple Health 
 | `get_samples` | No ar |
 | `get_latest` | No ar |
 | `get_sleep` | No ar |
-| `get_workouts` | No ar, mas sem dados: o atalho ainda não envia treinos |
-| `get_workout_heart_rate` | No ar, mas sem dados: depende dos treinos e da FC contínua |
+| `get_workouts` | Servidor pronto: o atalho ainda não envia treinos |
+| `get_workout_heart_rate` | Servidor pronto: depende dos treinos e da FC contínua |
 
 ### Tipos de dado
 
