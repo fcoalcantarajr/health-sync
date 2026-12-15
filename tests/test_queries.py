@@ -737,3 +737,17 @@ async def test_separate_unsourced_readings_are_not_daily_totals(service: HealthS
         await upload(service, reading, hrv_complete=True)
     await upload(service, sample("hrv", at(14, 16), 70), hrv_complete=True)
     assert (await service.daily_summary(date(2026, 12, 14)))["hrv_sdnn_ms"] == 50
+
+
+async def test_newest_unknown_energy_is_not_the_daily_subtotal(service: HealthService) -> None:
+    await upload(
+        service,
+        sample("active_energy", at(14, 8), 200, unit="kcal"),
+        sample("active_energy", at(14, 9), 3, unit="BTU"),
+    )
+    (energy,) = await service.latest("active_energy")
+    assert (energy["value"], energy["unit"]) == (3, "BTU")
+    assert "day_total" not in energy
+    assert (await service.trend("active_energy", date(2026, 12, 14), 1))["series"][0][
+        "value"
+    ] == 200

@@ -735,7 +735,7 @@ class HealthService:
         stats = day_stats(metric, samples)
         newest = max(samples, key=lambda x: x.end)
         # With every unit unknown the day has no total: the newest sample goes as it came.
-        if metric.kind == "mean" or stats is None:
+        if metric.kind == "mean" or stats is None or not metric.knows(newest.unit):
             return {**head, **reading_out(metric, newest, 2), "at": self._local(newest.end)}
         return {
             **head,
