@@ -75,14 +75,16 @@ O atalho diário só cobre os últimos 3 dias. Para trazer o passado uma vez, du
 | Passos | últimos 365 dias, **Agrupar por: Dia**, "Preencher Inf. Ausente" desligado | um total por dia |
 | FC em repouso | últimos 365 dias, sem agrupar | funciona (uma amostra por dia) |
 | VFC | últimos 365 dias, **Agrupar por: Dia**, "Preencher Inf. Ausente" desligado | uma média por dia |
-| Sono | não agrupe (os estágios se perdem); **últimos 60 dias** | 60 dias funcionam (cerca de 1.400 amostras); 180 e 365 param com "Houve um problema" |
+| Sono | não agrupe (os estágios se perdem); **últimos 90 dias** | 90 dias funcionam (cerca de 1.800 amostras); 120, 180 e 365 param com "Houve um problema" |
 
 Cuidados:
 - As amostras agrupadas chegam **sem origem** (`source` vazio). Nos dias que o atalho diário também já enviou, elas somam com as amostras brutas e o dia fica dobrado. Depois da carga, apague dos arquivos desses dias as amostras sem origem; as brutas sempre têm origem.
 - "Agrupar por: Dia" só soma as amostras: o total diário de passos também conta duas vezes o que iPhone e Watch registram juntos (veja os problemas conhecidos no AGENTS.md).
 - Rode a cópia uma vez, com o Saúde acessível (iPhone desbloqueado ou pelo Espelhamento do iPhone), escolha "Permitir Uma Vez" nos avisos de privacidade e apague a cópia depois.
 
-Para sono mais antigo que 60 dias, junte dois filtros de data na busca: "está nos últimos 120 dias" e "não está nos últimos 60 dias", e assim por diante, 60 dias por vez.
+Quando uma busca para com "Houve um problema", a falha é no iPhone, antes do envio: o servidor nem recebe aquele tipo. Na carga de 120 dias de sono, por exemplo, passos e FC em repouso chegaram, e o sono não.
+
+Para sono mais antigo que 90 dias, junte dois filtros de data na mesma busca e faça ela exigir os dois ao mesmo tempo: "está nos últimos 150 dias" e "não está nos últimos 90 dias", e assim por diante, 60 dias por vez. Esse caminho ainda não foi testado.
 
 Limites: cada `POST` aceita até 5 MB e cada consulta MCP cobre até 366 dias.
 
