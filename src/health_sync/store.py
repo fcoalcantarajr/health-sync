@@ -10,6 +10,9 @@ import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+# How many bucket calls the service runs at once (and the S3 connection pool size).
+IO_CONCURRENCY = 16
+
 
 class Store(Protocol):
     async def get_json(self, key: str) -> Any | None: ...
@@ -51,7 +54,11 @@ class S3Store:
             aws_access_key_id=access_key_id,
             aws_secret_access_key=secret_access_key,
             region_name=region,
-            config=Config(s3={"addressing_style": "virtual"}, retries={"max_attempts": 3}),
+            config=Config(
+                s3={"addressing_style": "virtual"},
+                retries={"max_attempts": 3},
+                max_pool_connections=IO_CONCURRENCY,
+            ),
         )
 
     async def get_json(self, key: str) -> Any | None:
