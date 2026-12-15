@@ -36,6 +36,7 @@ MAX_SAMPLES = 5000
 MAX_WEEKS = 12
 MAX_HR_POINTS = 120
 SESSION_GAP = timedelta(hours=1)
+MERGE_WINDOW = 15 * 60  # seconds; see merged_sum
 TrendStat = Literal["value", "min", "max"]
 
 # What the weekly summary covers: the daily picture, not the gait details.
@@ -119,6 +120,52 @@ def latest_versions(samples: Iterable[Sample]) -> list[Sample]:
         if key not in latest or sample.end > latest[key].end:
             latest[key] = sample
     return list(latest.values())
+
+
+def _source_rank(source: str) -> tuple[int, str]:
+    """Priority of a source, lowest first.
+
+    The Shortcut does not send the order set in the Health app, so this assumes the usual
+    one: the Watch, then the iPhone, then everything else.
+    """
+    name = source.lower()
+    return (0 if "watch" in name else 1 if "iphone" in name else 2), name
+
+
+def _merge_windows(sample: Sample) -> dict[int, float]:
+    """The clock quarter-hours a sample touches, with the share of its time in each.
+
+    They are numbered from the epoch. Time zones are whole quarter-hours away from UTC, so
+    the edges are also those of the local clock.
+    """
+    start, end = sample.start.timestamp(), sample.end.timestamp()
+    first = int(start // MERGE_WINDOW)
+    if start == end:
+        return {first: 1.0}
+    return {
+        n: (min(end, (n + 1) * MERGE_WINDOW) - max(start, n * MERGE_WINDOW)) / (end - start)
+        for n in range(first, math.ceil(end / MERGE_WINDOW))
+    }
+
+
+def _merges(metric: Metric, samples: list[Sample]) -> bool:
+    """Whether to count one source at a time. Daily totals name no source: they stay whole."""
+    return metric.merge_sources and all(x.source for x in samples)
+
+
+def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
+    """The total of something that two devices record at once, as the Health app counts it.
+
+    In each clock quarter-hour only one source counts: the one with the highest priority
+    among those with a sample there. It does not matter whether the samples overlap or which
+    device recorded more. A sample that runs past the quarter-hour is split by time.
+    """
+    windows: dict[int, dict[tuple[int, str], float]] = defaultdict(lambda: defaultdict(float))
+    for x in samples:
+        value, rank = metric.convert(float(x.value), x.unit), _source_rank(x.source or "")
+        for window, share in _merge_windows(x).items():
+            windows[window][rank] += value * share
+    return sum(by_source[min(by_source)] for by_source in windows.values())
 
 
 def sleep_sessions(samples: Iterable[Sample], gap: timedelta = SESSION_GAP) -> list[list[Sample]]:
@@ -224,6 +271,8 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
             x.start.replace(minute=0, second=0, microsecond=0) for x in items if stood(str(x.value))
         }
         return DayStats(float(len(hours)), samples=len(items))
+    if _merges(metric, items):
+        return DayStats(_round(merged_sum(metric, items), metric.integer), samples=len(items))
     values = [metric.convert(float(x.value), x.unit) for x in items]
     if metric.kind == "sum":
         return DayStats(_round(sum(values), metric.integer), samples=len(values))
