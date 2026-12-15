@@ -7,8 +7,10 @@ Layout in the bucket (one JSON object per metric per local day):
     meta/status.json                   last ingest info
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
-without double counting. Sleep is filed under the night it ended (a sample
-ending at 18:00 or later belongs to the next day's night).
+without double counting. Sleep samples are filed under the night they ended (a
+sample ending at 18:00 or later belongs to the next day's night); reads regroup
+them into sessions so a session crossing 18:00 counts whole in the later night,
+as the Health app does.
 """
 
 from __future__ import annotations
@@ -25,6 +27,7 @@ from health_sync.models import IngestPayload, Sample, Workout
 from health_sync.store import Store
 
 MAX_RANGE_DAYS = 92
+SESSION_GAP = timedelta(hours=1)
 TrendMetric = Literal["steps", "resting_hr", "hrv", "sleep"]
 
 _SLEEP_ALIASES: dict[str, str] = {
@@ -39,6 +42,7 @@ _SLEEP_ALIASES: dict[str, str] = {
     "na cama": "in_bed",
     "awake": "awake",
     "acordado": "awake",
+    "sem dormir": "awake",
     "core": "core",
     "essencial": "core",
     "deep": "deep",
@@ -67,6 +71,19 @@ def night_of(end: datetime, tz: ZoneInfo) -> date:
     return local.date() + timedelta(days=1) if local.hour >= 18 else local.date()
 
 
+def sleep_sessions(samples: Iterable[Sample], gap: timedelta = SESSION_GAP) -> list[list[Sample]]:
+    """Split sleep samples into sessions: runs with no break longer than `gap`."""
+    sessions: list[list[Sample]] = []
+    session_end: datetime | None = None
+    for sample in sorted(samples, key=lambda x: (x.start, x.end)):
+        if session_end is None or sample.start - session_end > gap:
+            sessions.append([])
+            session_end = sample.end
+        sessions[-1].append(sample)
+        session_end = max(session_end, sample.end)
+    return sessions
+
+
 def _union_minutes(intervals: Iterable[tuple[datetime, datetime]]) -> float:
     total = 0.0
     cur_start: datetime | None = None
@@ -92,9 +109,11 @@ def summarize_sleep(samples: Iterable[Sample], tz: ZoneInfo) -> dict[str, Any] |
     staged = any(by_stage[s] for s in _STAGES)
     asleep = [i for s in _STAGES for i in by_stage[s]] if staged else by_stage["asleep"]
     everything = [i for intervals in by_stage.values() for i in intervals]
+    # The Health app's "in bed" is only the in-bed samples; without any, fall back to the span.
+    in_bed = by_stage["in_bed"] or everything
     return {
         "asleep_min": _union_minutes(asleep),
-        "in_bed_min": _union_minutes(everything),
+        "in_bed_min": _union_minutes(in_bed),
         "awake_min": _union_minutes(by_stage["awake"]),
         "stages_min": {s: _union_minutes(by_stage[s]) for s in _STAGES} if staged else None,
         "bedtime": min(i[0] for i in everything).astimezone(tz).isoformat(),
@@ -171,10 +190,27 @@ class HealthService:
         items = [Workout.model_validate(item) for item in raw.values()]
         return sorted(items, key=lambda w: w.start)
 
-    async def _metric(self, metric: TrendMetric, day: date) -> float | None:
-        if metric == "sleep":
-            summary = summarize_sleep(await self._samples("sleep", day), self._tz)
-            return None if summary is None else round(summary["asleep_min"] / 60, 2)
+    async def _sleep_by_night(self, first: date, last: date) -> dict[date, list[Sample]]:
+        """Sleep samples per night from `first` to `last`, whole sessions in the night they ended.
+
+        Storage files each sample under its own end, so a session crossing 18:00 is split
+        across two nights there. The neighbouring nights are read too, so sessions at the
+        edges of the range are seen whole.
+        """
+        unique: dict[str, Sample] = {}
+        day = first - timedelta(days=1)
+        while day <= last + timedelta(days=1):
+            for sample in await self._samples("sleep", day):
+                unique[sample.key()] = sample
+            day += timedelta(days=1)
+        nights: dict[date, list[Sample]] = defaultdict(list)
+        for session in sleep_sessions(unique.values()):
+            night = night_of(max(x.end for x in session), self._tz)
+            if first <= night <= last:
+                nights[night].extend(session)
+        return nights
+
+    async def _metric(self, metric: str, day: date) -> float | None:
         values = [float(s.value) for s in await self._samples(metric, day)]
         if not values:
             return None
@@ -194,7 +230,8 @@ class HealthService:
         }
 
     async def daily_summary(self, day: date) -> dict[str, Any]:
-        sleep = summarize_sleep(await self._samples("sleep", day), self._tz)
+        nights = await self._sleep_by_night(day, day)
+        sleep = summarize_sleep(nights.get(day, []), self._tz)
         return {
             "date": day.isoformat(),
             "steps": await self._metric("steps", day),
@@ -205,9 +242,11 @@ class HealthService:
         }
 
     async def sleep(self, start: date, end: date) -> list[dict[str, Any]]:
+        days = _date_range(start, end)
+        by_night = await self._sleep_by_night(start, end)
         nights = []
-        for day in _date_range(start, end):
-            summary = summarize_sleep(await self._samples("sleep", day), self._tz)
+        for day in days:
+            summary = summarize_sleep(by_night.get(day, []), self._tz)
             if summary is not None:
                 nights.append({"night_ending": day.isoformat(), **summary})
         return nights
@@ -223,8 +262,14 @@ class HealthService:
             raise ValueError("days must be at least 1")
         series: list[dict[str, Any]] = []
         values: list[float] = []
-        for day in _date_range(end - timedelta(days=days - 1), end):
-            value = await self._metric(metric, day)
+        span = _date_range(end - timedelta(days=days - 1), end)
+        nights = await self._sleep_by_night(span[0], span[-1]) if metric == "sleep" else {}
+        for day in span:
+            if metric == "sleep":
+                summary = summarize_sleep(nights.get(day, []), self._tz)
+                value = None if summary is None else round(summary["asleep_min"] / 60, 2)
+            else:
+                value = await self._metric(metric, day)
             if value is not None:
                 series.append({"date": day.isoformat(), "value": value})
                 values.append(value)
