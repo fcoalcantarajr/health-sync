@@ -665,3 +665,17 @@ async def test_overview_indexes_history_before_the_first_new_upload(store: Memor
     assert await unknown_units(HealthService(store, TZ)) == {"weight": ["arroba"]}
     await upload(service, {**old, "unit": "kg"})
     assert await unknown_units(service) == {}
+
+
+async def test_newest_unknown_energy_is_not_the_daily_subtotal(service: HealthService) -> None:
+    await upload(
+        service,
+        sample("active_energy", at(14, 8), 200, unit="kcal"),
+        sample("active_energy", at(14, 9), 3, unit="BTU"),
+    )
+    (energy,) = await service.latest("active_energy")
+    assert (energy["value"], energy["unit"]) == (3, "BTU")
+    assert "day_total" not in energy
+    assert (await service.trend("active_energy", date(2026, 12, 14), 1))["series"][0][
+        "value"
+    ] == 200
