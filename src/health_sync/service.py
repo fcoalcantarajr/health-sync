@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from statistics import mean
+from statistics import fmean, mean
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -188,6 +188,19 @@ def stood(value: str) -> bool:
     return value.strip().lower() in _STOOD
 
 
+def _equivalent_level(levels: list[float], readings: list[Sample]) -> float:
+    """The steady level that carries the same sound energy as these readings (Leq).
+
+    Decibels are logarithmic: an hour at 60 dB and an hour at 80 dB average 77 dB, not 70.
+    Each reading weighs the time it lasted; one without a duration counts as 1 second.
+    """
+    seconds = [(x.end - x.start).total_seconds() or 1.0 for x in readings]
+    # Relative to the loudest: exact for a lone reading, and no power of ten overflows.
+    loudest = max(levels)
+    energies = [10 ** ((level - loudest) / 10) for level in levels]
+    return loudest + 10 * math.log10(fmean(energies, weights=seconds))
+
+
 def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
     """The samples of one day (or night) as one number, by the metric's rule."""
     items = latest_versions(samples) if metric.versioned else list(samples)
@@ -206,7 +219,8 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
     values = [metric.convert(float(x.value), x.unit) for x in items]
     if metric.kind == "sum":
         return DayStats(_round(sum(values), metric.integer), samples=len(values))
-    return DayStats(_round(mean(values)), _round(min(values)), _round(max(values)), len(values))
+    average = _equivalent_level(values, items) if metric.equivalent_level else mean(values)
+    return DayStats(_round(average), _round(min(values)), _round(max(values)), len(values))
 
 
 def stats_out(metric: Metric, stats: DayStats) -> dict[str, Any]:

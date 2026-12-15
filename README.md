@@ -16,6 +16,7 @@ O atalho atual envia passos, FC em repouso, VFC e sono. O servidor já entende o
 | Totais (passos, energia, minutos de exercício) | soma |
 | Leituras (FC, VFC, peso, velocidade ao caminhar) | média, menor e maior valor |
 | FC em repouso e FC ao caminhar | a leitura mais nova do dia em cada relógio |
+| Som ambiente e dos fones | média da energia do som, em que cada leitura pesa o tempo que durou; menor e maior valor |
 | Sono, temperatura do pulso e distúrbios respiratórios | contam na noite em que terminam |
 | Alertas e horas em pé | contagem |
 | Treinos | lista do dia |

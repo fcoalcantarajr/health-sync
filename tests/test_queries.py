@@ -178,6 +178,13 @@ async def test_resending_the_same_data_writes_nothing(
         ("distance", [(8, 1500, "m", 1), (9, "0,75", "km", 1)], (2.25, None, None)),
         ("heart_rate", [(8, 50, None, 1), (9, 100, None, 1)], (75.0, 50.0, 100.0)),
         ("stair_up_speed", [(8, "0,456", "m/s", 1)], (0.46, 0.46, 0.46)),
+        # sound without a duration counts as 1 second: here 1 s at 80 dB and 59 s at 60 dB
+        ("env_audio", [(8, 80, None, 0), (9, 60, None, 59 / 60)], (64.2, 60.0, 80.0)),
+        # any number an upload may carry leaves the day readable
+        ("env_audio", [(8, 5000, None, 1)], (5000.0, 5000.0, 5000.0)),
+        # the other readings keep the plain average, however long each one lasted
+        ("heart_rate", [(8, 60, None, 1), (9, 100, None, 59)], (80.0, 60.0, 100.0)),
+        ("sound_reduction", [(8, 10, None, 59), (9, 30, None, 1)], (20.0, 10.0, 30.0)),
         ("high_hr_events", [(8, "", None, 1), (9, "", None, 1)], (2.0, None, None)),
         ("mindful_min", [(8, "", None, 10), (8, "", None, 15)], (15.0, None, None)),
         ("stand_hours", [(8, "Stood", None, 60), (9, "Idle", None, 60)], (1.0, None, None)),
@@ -196,6 +203,20 @@ def test_day_stats(
     assert stats is not None
     assert (stats.value, stats.low, stats.high) == expected
     assert day_stats(METRICS[kind], []) is None
+
+
+@pytest.mark.parametrize("minutes", [60, 0])  # 0: readings without a duration
+@pytest.mark.parametrize("kind", ["env_audio", "headphone_audio"])
+async def test_day_of_sound_averages_energy_not_decibels(
+    service: HealthService, kind: str, minutes: float
+) -> None:
+    await upload(
+        service,
+        sample(kind, at(14, 8), "60,0", minutes, "dBASPL"),
+        sample(kind, at(14, 9), "80,0", minutes, "dBASPL"),
+    )
+    metrics = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
+    assert metrics[kind] == {"value": 77.0, "unit": "dBA", "min": 60.0, "max": 80.0, "readings": 2}
 
 
 @pytest.mark.parametrize("value", [0, 0.0, "0"])
@@ -228,6 +249,24 @@ async def test_trend_of_daily_lows_and_highs(service: HealthService) -> None:
     assert high["average"] == 90.0
     with pytest.raises(ValueError, match="no daily min"):
         await service.trend("steps", date(2026, 12, 14), 7, "min")
+
+
+@pytest.mark.parametrize("kind", ["env_audio", "headphone_audio"])
+async def test_trend_and_latest_of_sound(service: HealthService, kind: str) -> None:
+    await upload(
+        service,
+        sample(kind, at(13, 8), 60, 60),
+        sample(kind, at(14, 8), 90, 10),
+        sample(kind, at(14, 9), 60, 50),
+    )
+    value, low, high = [
+        await service.trend(kind, date(2026, 12, 14), 7, stat) for stat in ("value", "min", "max")
+    ]
+    assert [x["value"] for x in value["series"]] == [60.0, 82.2]
+    assert value["average"] == 71.1  # between days, the plain average
+    assert [x["value"] for x in low["series"]] == [60.0, 60.0]
+    assert [x["value"] for x in high["series"]] == [60.0, 90.0]
+    assert (await service.latest(kind))[0]["value"] == 60.0  # the newest reading, not the day's
 
 
 async def test_samples_are_ordered_and_capped(service: HealthService) -> None:
