@@ -41,8 +41,10 @@ Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_sleep`, `get_w
 ```bash
 uv sync
 uv run pytest
-uv run ruff check . && uv run mypy src
+uv run ruff check . && uv run ruff format --check . && uv run mypy src
 ```
+
+Instruções para agentes de código (e o fluxo de branch, PR e deploy) em [AGENTS.md](AGENTS.md).
 
 ## Limitações conhecidas
 

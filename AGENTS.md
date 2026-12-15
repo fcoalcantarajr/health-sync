@@ -1,0 +1,67 @@
+# AGENTS.md — health-sync
+
+Instruções para qualquer agente de código (Codex, Claude Code, Copilot, Gemini, Cursor e outros). Este arquivo é a fonte única: `CLAUDE.md` e `GEMINI.md` só o importam. Visão geral para humanos no [README](README.md).
+
+## O que é
+
+Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_TOKEN`). O serviço grava num bucket S3 do Railway um JSON por tipo por dia local e expõe os dados, somente leitura, por MCP em `/mcp` (Bearer `MCP_TOKEN`).
+
+| Arquivo | Papel |
+|---|---|
+| `src/health_sync/app.py` | HTTP, autenticação, limite de corpo, ferramentas MCP |
+| `src/health_sync/models.py` | payload, números em formato pt-BR, ingest em colunas |
+| `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
+| `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
+| `docs/atalho.md` | como montar o Atalho no iPhone |
+
+## Comandos
+
+Sempre pelo `uv`, nunca `python` ou `pip` direto:
+
+```bash
+uv sync
+uv run pytest -q
+uv run ruff check . && uv run ruff format --check .
+uv run mypy src
+```
+
+A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tudo antes de pedir revisão.
+
+## Regras
+
+- **O repositório é público.** Nunca faça commit de dados reais de saúde, tokens, nomes de aparelhos, IDs ou URLs internas do Railway, nem de dados pessoais. Os testes usam dados sintéticos.
+- **Segredos** (`INGEST_TOKEN`, `MCP_TOKEN`, credenciais do bucket): nunca imprima nem grave em arquivo. Quando precisar deles, leia dentro do processo (por exemplo, a saída de `railway variables --kv` consumida pelo próprio script).
+- Toda mudança de comportamento vem com teste em `tests/`.
+- Python 3.12, ruff com linha de 100 colunas, tipagem completa (mypy).
+- Datas sempre com fuso. O fuso local vem de `TZ_NAME` (padrão `America/Fortaleza`).
+
+## Semântica dos dados (o que não é óbvio)
+
+- **Chave de upsert:** `início|fim|origem`. Reenviar a mesma amostra é idempotente; se o início ou o fim mudar, vira outro registro.
+- **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias.
+- **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama.
+- **Problemas conhecidos, ainda abertos:**
+  - Passos: o servidor soma iPhone e Watch quando os dois contam ao mesmo tempo, e o Saúde deduplica.
+  - FC de repouso do dia atual: o Watch reescreve a amostra com o mesmo início e um fim novo, o servidor guarda todas as versões e tira a média.
+- **Referência de verdade é o app Saúde no iPhone.** Outros conectores de saúde podem estar desatualizados.
+
+## Atalho do iOS (vive no iPhone, fora do repo)
+
+- Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono**.
+- Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`.
+  - O filtro "nos últimos N dias" usa `Unit` 16 (dias).
+  - Não use "Agrupar por": os horários de fim ficam instáveis e quebram a chave de upsert.
+- Na primeira vez que um tipo de dado sai para o domínio do serviço, o iOS pergunta se o atalho pode enviar amostras de saúde. Automações ficam paradas nessa pergunta até alguém escolher "Permitir Sempre".
+
+## Deploy (Railway)
+
+- O build usa o `Dockerfile` e o healthcheck é `GET /health`. O serviço dorme sem tráfego, então a primeira requisição leva uns 7 s.
+- **O deploy não sai automático da `main`:** a origem conectada no Railway está desatualizada, e os deploys têm sido feitos por upload da CLI (`railway link`, pedindo o projeto ao dono, e depois `railway up`). Depois de mergear, faça o deploy de forma explícita e confira pelo `/mcp`.
+- Não altere variáveis nem tokens no Railway sem o dono pedir.
+
+## Git e PRs
+
+- Trabalhe numa branch; nunca faça commit direto na `main`.
+- Toda PR recebe revisão automática do Codex. Só faça merge quando essa revisão terminar sem achados e o dono tiver autorizado.
+- O merge é com merge commit normal (`gh pr merge --merge`), nunca squash nem rebase. Apague a branch depois.
+- Mensagens de commit em inglês, no padrão convencional (`fix:`, `feat:`, `docs:`, `ci:`), explicando o porquê.
