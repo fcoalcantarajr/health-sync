@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from health_sync.metrics import METRICS
+from health_sync.metrics import _KG, METRICS
 from health_sync.models import IngestPayload, Sample
 from health_sync.service import HealthService, day_stats
 from health_sync.store import MemoryStore
@@ -310,6 +310,126 @@ async def test_latest_reading_and_latest_total(service: HealthService) -> None:
     assert set(latest) == {"weight", "steps", "sleep"}
     assert latest["steps"]["day_total"] == 300 and "value" not in latest["steps"]
     assert latest["sleep"]["stages_min"]["rem"] == 60.0
+
+
+# ---- units -------------------------------------------------------------------------
+
+KG = (80.0, "kg")
+ARROBA = (5.3333, "arroba")  # a real unit of weight that no Health type uses
+
+
+async def unknown_units(service: HealthService) -> dict[str, list[str]]:
+    return (await service.overview())["unknown_units"]
+
+
+@pytest.mark.parametrize("readings", [(KG, ARROBA), (ARROBA, KG)])
+async def test_reading_in_an_unknown_unit_is_shown_but_not_counted(
+    service: HealthService, readings: tuple[tuple[float, str], ...]
+) -> None:
+    await upload(
+        service,
+        *[sample("weight", at(14, 8 + i), v, unit=u) for i, (v, u) in enumerate(readings)],
+    )
+    day = date(2026, 12, 14)
+    # one reading counts, so there is no minimum or maximum to show
+    assert (await service.daily_summary(day))["metrics"]["weight"] == {"value": 80.0, "unit": "kg"}
+    samples = (await service.samples("weight", day, day))["samples"]
+    assert [(x["value"], x["unit"]) for x in samples] == list(readings)
+    (latest,) = await service.latest("weight")
+    assert (latest["value"], latest["unit"]) == readings[1]
+    assert latest["at"] == "2026-12-14T09:01:00-03:00"
+    assert await unknown_units(service) == {"weight": ["arroba"]}
+
+
+async def test_day_with_only_unknown_units_has_no_value(service: HealthService) -> None:
+    await upload(
+        service,
+        sample("weight", at(13, 8), 80, unit="kg"),
+        sample("weight", at(14, 8), 5, unit="arroba"),
+        sample("active_energy", at(14, 8), 2, unit="BTU"),
+        sample("active_energy", at(14, 9), 3, unit="BTU"),
+    )
+    assert (await service.daily_summary(date(2026, 12, 14)))["metrics"] == {}
+    trend = await service.trend("weight", date(2026, 12, 14), 2)
+    assert trend["series"] == [{"date": "2026-12-13", "value": 80.0}]
+    (week,) = await service.weekly_summary(date(2026, 12, 14))
+    assert week["metrics"] == {}
+    # with no total to give, the newest sample goes as it came
+    (energy,) = await service.latest("active_energy")
+    assert (energy["value"], energy["unit"]) == (3.0, "BTU") and "day_total" not in energy
+    assert await unknown_units(service) == {"active_energy": ["BTU"], "weight": ["arroba"]}
+
+
+async def test_replaced_version_does_not_stand_in_for_an_unknown_unit(
+    service: HealthService,
+) -> None:
+    # The 8:05 version replaced the 8:01 one. Not being able to read it does not bring back
+    # a number the Health app no longer shows.
+    versions = [(60, "count/min", 1), (61, "unheard-of", 5)]
+    await upload(service, *[sample("resting_hr", at(14, 8), v, m, u) for v, u, m in versions])
+    assert (await service.daily_summary(date(2026, 12, 14)))["resting_hr_bpm"] is None
+
+
+async def test_workout_heart_rate_skips_unknown_units(service: HealthService) -> None:
+    run = {"activity": "Corrida", "start": at(14, 6).isoformat(), "end": at(14, 7).isoformat()}
+    await upload(
+        service,
+        sample("heart_rate", at(14, 6, 10), 120, unit="count/min"),
+        sample("heart_rate", at(14, 6, 20), 2, unit="unheard-of"),
+        workouts=[run],
+    )
+    (workout,) = await service.workout_heart_rate(date(2026, 12, 14), date(2026, 12, 14))
+    heart = workout["heart_rate"]
+    assert (heart["average"], heart["min"], heart["readings"]) == (120.0, 120.0, 1)
+    assert heart["series"] == [{"minute": 10, "bpm": 120.0}]
+
+
+async def test_overview_lists_a_type_while_its_unknown_unit_is_stored(
+    service: HealthService, store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, last = (sample("weight", at(d, 8), 80, unit="kg") for d in (12, 14))
+    odd = sample("weight", at(13, 8), 5, unit="arroba")
+    await upload(service, first, odd, last)
+    # a later upload without it says nothing about the one already stored
+    await upload(service, sample("weight", at(15, 8), 80, unit="kg"))
+    assert await unknown_units(service) == {"weight": ["arroba"]}
+
+    with monkeypatch.context() as patch:  # the service learns the unit: no new upload needed
+        patch.setitem(_KG, "arroba", 15.0)
+        assert await unknown_units(service) == {}
+        trend = await service.trend("weight", date(2026, 12, 13), 1)
+        assert trend["series"] == [{"date": "2026-12-13", "value": 75.0}]
+
+    await store.delete("meta/status.json")  # as if that upload had died before its last write
+    assert (await upload(service, odd))["objects_written"] == 0
+    assert await unknown_units(service) == {"weight": ["arroba"]}
+
+    await upload(service, {**odd, "value": 75, "unit": "kg"})  # the same reading, corrected
+    assert await unknown_units(service) == {}
+    await upload(service, odd)
+    assert await unknown_units(service) == {"weight": ["arroba"]}
+    await upload(service, first, last, weight_complete="true")  # deleted in Health
+    assert await unknown_units(service) == {}
+
+
+async def test_overview_finds_unknown_units_without_reading_samples() -> None:
+    class ReadLog(MemoryStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.read: list[str] = []
+
+        async def get_json(self, key: str) -> Any | None:
+            self.read.append(key)
+            return await super().get_json(key)
+
+    store = ReadLog()
+    service = HealthService(store, TZ)
+    await upload(service, *[sample("weight", at(d, 8), 5, unit="arroba") for d in range(1, 15)])
+    store.read.clear()
+    overview = await service.overview()
+    assert overview["unknown_units"] == {"weight": ["arroba"]}
+    assert "unknown_units" not in overview["status"]  # listed once, by type
+    assert store.read == ["meta/status.json"]
 
 
 # ---- weeks and workouts ---------------------------------------------------------
