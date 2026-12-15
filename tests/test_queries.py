@@ -353,6 +353,17 @@ async def test_without_goals_there_is_no_goals_field(service: HealthService) -> 
     assert "goals" not in await service.daily_summary(date(2026, 12, 14))
 
 
+async def test_week_counts_the_days_each_goal_was_met(service: HealthService) -> None:
+    await send_goals(service, date(2026, 12, 14), active_energy=500, stand_hours=12)
+    await send_goals(service, date(2026, 12, 17), active_energy=400)
+    energy = {13: 900, 14: 500, 15: 450, 17: 450, 18: 399}  # nothing on the 16th
+    await upload(service, *[sample("active_energy", at(d, 8), x) for d, x in energy.items()])
+    before, week = await service.weekly_summary(date(2026, 12, 20), weeks=2)
+    assert "goals" not in before  # the goals came after that week
+    # met on the 14th and the 17th, each by the goal of its day; no stand hours to judge
+    assert week["goals"] == {"active_energy": {"days": 4, "days_met": 2}}
+
+
 # ---- trend, samples, latest ---------------------------------------------------
 
 

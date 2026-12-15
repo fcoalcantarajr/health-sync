@@ -139,6 +139,8 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
     ) -> list[dict[str, Any]]:
         """Weeks (Monday to Sunday) with daily averages, totals, sleep and workouts.
 
+        `goals` says on how many of the days with data each activity goal was met.
+
         Args:
             end_date: Any day of the last week, YYYY-MM-DD. Defaults to today.
             weeks: How many weeks, oldest first (1-12). Defaults to 1.

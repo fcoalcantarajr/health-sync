@@ -710,8 +710,11 @@ class HealthService:
         series = await _gather(self._series(m, span) for m in metrics)
         nights = await self._sleep_by_night(span[0], span[-1])
         workouts = await self._workouts_between(span)
+        goals = await self._goals()
         return [
-            self._week(monday, dict(zip(WEEKLY_METRICS, series, strict=True)), nights, workouts)
+            self._week(
+                monday, dict(zip(WEEKLY_METRICS, series, strict=True)), nights, workouts, goals
+            )
             for monday in mondays
         ]
 
@@ -721,6 +724,7 @@ class HealthService:
         series: dict[MetricKey, dict[date, DayStats]],
         nights: dict[date, list[Sample]],
         workouts: list[Workout],
+        goals: dict[MetricKey, dict[str, float]],
     ) -> dict[str, Any]:
         days = [monday + timedelta(days=i) for i in range(7)]
         metrics: dict[str, Any] = {}
@@ -747,6 +751,16 @@ class HealthService:
             if (summary := summarize_sleep(nights.get(day, []), self._tz)) is not None
         ]
         done = [w for w in workouts if w.start.astimezone(self._tz).date() in days]
+        goals_met: dict[str, Any] = {}
+        for key, history in goals.items():
+            # Each day by the goal it had. A day without data is neither met nor missed.
+            met = [
+                series[key][day].value >= goal
+                for day in days
+                if day in series[key] and (goal := goal_on(history, day)) is not None
+            ]
+            if met:
+                goals_met[key] = {"days": len(met), "days_met": sum(met)}
         return {
             "week_start": monday.isoformat(),
             "week_end": days[-1].isoformat(),
@@ -761,6 +775,7 @@ class HealthService:
                 "activities": sorted({w.activity for w in done}),
             },
             "metrics": metrics,
+            **({"goals": goals_met} if goals_met else {}),
         }
 
     async def overview(self) -> dict[str, Any]:
