@@ -312,7 +312,7 @@ async def test_latest_reading_and_latest_total(service: HealthService) -> None:
     assert latest["sleep"]["stages_min"]["rem"] == 60.0
 
 
-# ---- units -------------------------------------------------------------------------
+# ---- units and labels ---------------------------------------------------------------
 
 KG = (80.0, "kg")
 ARROBA = (5.3333, "arroba")  # a real unit of weight that no Health type uses
@@ -448,6 +448,15 @@ async def test_percentages_sent_as_fractions_read_from_0_to_100(
     assert latest == {"body_fat": (15.2, "%"), "walking_asymmetry": (0.5, "%")}
     metrics = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
     assert (metrics["body_fat"]["value"], metrics["walking_asymmetry"]["value"]) == (15.2, 0.5)
+
+
+async def test_hours_standing_by_their_portuguese_labels(service: HealthService) -> None:
+    labels = ["Ficou em pé"] * 3 + ["Ocioso"] * 5
+    await upload(
+        service, *[sample("stand_hours", at(14, 8 + i), x, 60) for i, x in enumerate(labels)]
+    )
+    metrics = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
+    assert metrics["stand_hours"] == {"value": 3.0, "unit": "hours"}
 
 
 # ---- weeks and workouts ---------------------------------------------------------

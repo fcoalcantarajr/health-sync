@@ -86,7 +86,9 @@ _SLEEP_ALIASES: dict[str, str] = {
     "nao especificado": "asleep",
 }
 _STAGES = ("core", "deep", "rem")
-_STOOD = frozenset({"stood", "em pé", "0"})
+# The labels of an hour standing; any other label is an hour without. "Ficou em pé" is how the
+# Shortcuts app translates "Stood" ("Idle" is "Ocioso"). To be confirmed in #13.
+_STOOD = frozenset({"stood", "ficou em pé", "em pé", "0"})
 
 
 def sleep_stage(value: str) -> str:
