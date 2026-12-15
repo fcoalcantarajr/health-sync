@@ -5,3 +5,6 @@ __pycache__/
 .mypy_cache/
 .coverage
 .env
+# What tells which Health data a person has: the types left out and the generated Shortcut.
+local/
+*.shortcut

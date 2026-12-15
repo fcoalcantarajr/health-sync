@@ -208,6 +208,8 @@ class IngestPayload(BaseModel):
     goal_stand_hours: Goal = None
     # Sent once every type went through, so the Shortcut can skip a run too soon after.
     sync_finished: bool = False
+    # Which Shortcut sent it. An old copy may stay on the phone after a new one is out.
+    shortcut_version: str | None = Field(default=None, max_length=20)
 
     @model_validator(mode="before")
     @classmethod

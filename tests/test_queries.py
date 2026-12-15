@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from health_sync.metrics import _KG, _PCT, METRICS
+from health_sync.metrics import _KG, _PCT, METRICS, MetricKey
 from health_sync.models import IngestPayload, Sample
 from health_sync.service import HealthService, day_stats
 from health_sync.store import MemoryStore
@@ -167,6 +167,70 @@ async def test_resending_the_same_data_writes_nothing(
     assert (again["objects_written"], again["stale_removed"]) == (0, 0)
     data = {k: v for k, v in store.objects.items() if not k.startswith("meta/")}
     assert data == {k: v for k, v in before.items() if not k.startswith("meta/")}
+
+
+# ---- days an older load left as one aggregate ----------------------------------
+
+
+def aggregate(kind: str, day: int, hour: int, value: float) -> dict[str, Any]:
+    """What a load grouped by day leaves: one sample, without source, for the whole day."""
+    return {**sample(kind, at(day, hour), value, minutes=60), "source": None}
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("hour", [0, 15])  # before or after the first sample the upload brings
+@pytest.mark.parametrize(
+    ("kind", "loaded", "expected"), [("steps", 5000, [5000, 100, 7]), ("hrv", 90, [90, 50, 7])]
+)
+async def test_upload_replaces_aggregates_from_its_second_day_on(
+    service: HealthService,
+    kind: MetricKey,
+    loaded: float,
+    expected: list[float],
+    hour: int,
+    times: int,
+) -> None:
+    # It starts at 14:00 of the first day: nobody can tell whether that morning had samples.
+    await upload(service, aggregate(kind, 1, hour, loaded), aggregate(kind, 2, hour, loaded))
+    readings = [(1, 14, 30), (2, 9, 40), (2, 18, 60), (3, 8, 7)]
+    for _ in range(times):
+        await upload(
+            service,
+            *[sample(kind, at(day, h), value) for day, h, value in readings],
+            **{f"{kind}_complete": "true"},
+        )
+    trend = await service.trend(kind, date(2026, 12, 3), 3)
+    assert [x["value"] for x in trend["series"]] == expected
+    found = await service.samples(kind, date(2026, 12, 1), date(2026, 12, 3))
+    by_day = [(x["start"][8:10], x["source"]) for x in found["samples"]]
+    assert by_day == [("01", None), ("02", "Watch"), ("02", "Watch"), ("03", "Watch")]
+
+
+async def test_upload_that_is_not_complete_still_adds_to_an_aggregate(
+    service: HealthService,
+) -> None:
+    await upload(service, aggregate("steps", 14, 0, 5000))
+    await upload(service, sample("steps", at(14, 9), 100))
+    assert (await service.daily_summary(date(2026, 12, 14)))["steps"] == 5100
+
+
+async def test_readings_without_source_are_not_taken_for_an_aggregate(
+    service: HealthService,
+) -> None:
+    morning, noon = ({**sample("hrv", at(14, h), v), "source": ""} for h, v in ((8, 40), (12, 60)))
+    await upload(service, morning, hrv_complete="true")
+    await upload(service, morning, noon, hrv_complete="true")  # it brings the stored one back
+    assert (await service.daily_summary(date(2026, 12, 14)))["hrv_sdnn_ms"] == 50
+
+
+async def test_overview_shows_the_shortcut_that_last_told_its_version(
+    service: HealthService,
+) -> None:
+    await upload(service, sync_finished="true", shortcut_version="8")
+    await upload(service, sample("steps", at(14, 8), 100))  # one that does not tell changes nothing
+    status = (await service.overview())["status"]
+    assert status["shortcut_version"] == "8"
+    assert "last_full_sync_at" in status
 
 
 # ---- one day, per kind of metric ----------------------------------------------

@@ -1,10 +1,14 @@
 """Build and sign the iOS Shortcut that sends Apple Health data to health-sync.
 
-"Health Sync" reads every Health type from the last few days and uploads it. The file
-carries no secret: iOS asks for the INGEST_TOKEN when the shortcut is added, and from
-then on it lives only in the person's Shortcuts.
+"Health Sync" uploads the newest samples of every Health type. The file carries no secret:
+iOS asks for the INGEST_TOKEN when the shortcut is added, and from then on it lives only in
+the person's Shortcuts.
 
     uv run python -m health_sync.shortcut --url https://<service> --out ~/Downloads
+
+A search that finds nothing stops the whole shortcut on the iPhone, so a type the person has
+no data of must stay out. Those go in local/skip-types.txt, one key of metrics.py per line.
+Git ignores that folder and the generated file, because both tell what the person has.
 
 Signing uses the macOS `shortcuts` command. Open the file on the Mac or the iPhone to add
 it, paste the token, and allow the Health types when the first run asks.
@@ -18,35 +22,25 @@ import subprocess
 import tempfile
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Sequence
 from pathlib import Path
 from typing import Any
 
 from health_sync.metrics import METRICS
 
 NAME = "Health Sync"
+VERSION = "8"  # shown by get_health_overview: raise it with every change the iPhone must get
+SKIP_FILE = Path(__file__).resolve().parents[2] / "local" / "skip-types.txt"
 RECENT_MINUTES = 60  # skip a run started by the automation this soon after a full sync
 ISO = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
 
-# Days each sync covers. Readings people take now and then get a longer window, so that a
-# value typed in later still arrives.
-DAYS = 3
-RARE_DAYS = 30
-RARE = frozenset(
-    {
-        "weight",
-        "body_fat",
-        "bmi",
-        "lean_mass",
-        "vo2max",
-        "walking_steadiness",
-        "six_minute_walk",
-        "stair_up_speed",
-        "stair_down_speed",
-        "noise_events",
-        "high_hr_events",
-    }
-)
+# Each search takes the newest samples of ten years, so that a type with a few readings a
+# year is not an empty search. Searches well above 1,800 samples have stopped the iPhone; a
+# type that still stops it gets its own, smaller limit in LIMITS.
+WINDOW_DAYS = 3650
+LIMIT = 1500
+LIMITS: dict[str, int] = {}
+assert LIMITS.keys() <= METRICS.keys(), "every limit is of a metric"
 # Each group is one upload. If a search fails, the Shortcut stops there and the groups
 # already sent stay sent, so the ones with the most samples come last.
 GROUPS: tuple[tuple[str, ...], ...] = (
@@ -199,6 +193,14 @@ class Shortcut:
 
         return end
 
+    def unless(self, ref: Ref, condition: int, value: str | None = None) -> Callable[[], None]:
+        """Like `when`, for actions that run if the condition is false: an empty If and its
+        Otherwise."""
+        end = self.when(ref, condition, value)
+        group = self.actions[-1]["WFWorkflowActionParameters"]["GroupingIdentifier"]
+        self.add("conditional", GroupingIdentifier=group, WFControlFlowMode=1)
+        return end
+
     def request(
         self,
         method: str,
@@ -221,9 +223,6 @@ class Shortcut:
             params |= {"WFHTTPBodyType": "JSON", "WFJSONValues": fields_of(fields)}
         return self.text(output_of(self.add("downloadurl", **params), "Contents of URL"))
 
-    def stop_with(self, *parts: Part) -> None:
-        self.add("output", WFOutput=text_of(*parts), WFNoOutputSurfaceBehavior="Do Nothing")
-
     def stop(self) -> None:
         self.add("exit")
 
@@ -235,7 +234,8 @@ class Shortcut:
             WFNotificationActionSound=False,
         )
 
-    def find_health(self, health_name: str, days: int) -> Ref:
+    def find_health(self, health_name: str, limit: int) -> Ref:
+        """The newest `limit` samples of one type."""
         filters = [
             {
                 "Bounded": True,
@@ -254,7 +254,7 @@ class Shortcut:
                 "Operator": 1001,  # is in the last
                 "Property": "Start Date",
                 "Removable": True,
-                "Values": {"Number": str(days), "Unit": 16},  # days
+                "Values": {"Number": str(WINDOW_DAYS), "Unit": 16},  # days
             },
         ]
         uid = self.add(
@@ -268,7 +268,9 @@ class Shortcut:
                 "WFSerializationType": "WFContentPredicateTableTemplate",
             },
             WFContentItemSortProperty="Start Date",
-            WFContentItemSortOrder="Oldest First",
+            WFContentItemSortOrder="Latest First",
+            WFContentItemLimitEnabled=True,
+            WFContentItemLimitNumber=limit,
         )
         return output_of(uid, "Health Samples")
 
@@ -317,12 +319,12 @@ class Shortcut:
 # ---- the shortcut --------------------------------------------------------------------
 
 
-Columns = Callable[[Shortcut, str, int], dict[str, dict[str, Any]]]
+Columns = Callable[[Shortcut, str], dict[str, dict[str, Any]]]
 
 
-def health_columns(s: Shortcut, key: str, days: int) -> dict[str, dict[str, Any]]:
-    """Every sample of one type, one column per field; row i of each column is one sample."""
-    found = s.find_health(METRICS[key].health_name, days)
+def health_columns(s: Shortcut, key: str) -> dict[str, dict[str, Any]]:
+    """The newest samples of one type, one column per field; row i of each is one sample."""
+    found = s.find_health(METRICS[key].health_name, LIMITS.get(key, LIMIT))
 
     def column(*aggrandizements: dict[str, Any]) -> dict[str, Any]:
         uid, name = found["OutputUUID"], found["OutputName"]
@@ -334,7 +336,8 @@ def health_columns(s: Shortcut, key: str, days: int) -> dict[str, dict[str, Any]
         f"{key}_value": column(prop("Value")),
         f"{key}_unit": column(prop("Unit")),
         f"{key}_source": column(prop("Source")),
-        f"{key}_days": text_of(str(days)),
+        # Sorted by date, the search leaves no gap between its first and its last sample.
+        f"{key}_complete": text_of("true"),
     }
 
 
@@ -342,17 +345,18 @@ def build(
     url: str,
     name: str = NAME,
     *,
+    skip: Collection[str] = (),
     token: str | None = None,
     columns: Columns = health_columns,
     groups: tuple[tuple[str, ...], ...] = GROUPS,
 ) -> Shortcut:
-    """The sync shortcut. `token`, `columns` and `groups` are for tests; without `token`,
-    iOS asks for it on import."""
+    """The sync shortcut, without the types in `skip`. `token`, `columns` and `groups` are for
+    tests; without `token`, iOS asks for it on import."""
     s = Shortcut(name, takes_input=True)
     s.comment(
-        "Lê do Saúde os últimos dias de cada tipo e envia ao health-sync. Gerado por "
-        "health_sync.shortcut: em vez de editar, gere de novo. Contém o INGEST_TOKEN: "
-        "não compartilhe."
+        f"Versão {VERSION}. Lê do Saúde as amostras mais recentes de cada tipo e envia ao "
+        "health-sync. Gerado por health_sync.shortcut: em vez de editar, gere de novo. "
+        "Contém o INGEST_TOKEN: não compartilhe."
     )
     base = s.set_variable("URL", s.text(url.rstrip("/")))
     key = s.set_variable(
@@ -369,34 +373,66 @@ def build(
     recent()
     automatic()
 
-    for group in groups:
-        fields: dict[str, dict[str, Any]] = {}
-        for metric in group:
-            fields |= columns(s, metric, RARE_DAYS if metric in RARE else DAYS)
-        failed = s.when(
-            s.request("POST", [base, "/ingest?reply=text"], key, fields), 999, "accepted"
-        )
-        s.append_to_variable("Falhas", s.text(", ".join(group)))
-        failed()
+    def upload(fields: dict[str, dict[str, Any]], what: str) -> None:
+        answer = s.request("POST", [base, "/ingest?reply=text"], key, fields)
+        refused = s.when(answer, 999, "accepted")
+        s.append_to_variable("Falhas", s.text(what))
+        refused()
 
-    failures = s.when(variable("Falhas"), 100)
-    s.notify("Health Sync: parte dos dados não foi enviada", s.joined(variable("Falhas")))
-    s.stop()
-    failures()
+    for group in groups:
+        sent = [metric for metric in group if metric not in skip]
+        if not sent:
+            continue
+        fields: dict[str, dict[str, Any]] = {}
+        for metric in sent:
+            fields |= columns(s, metric)
+        upload(fields, ", ".join(sent))
+
     # Only a complete run counts as a full sync, so a partial one is tried again next time.
-    s.request("POST", [base, "/ingest?reply=text"], key, {"sync_finished": text_of("true")})
+    complete = s.unless(variable("Falhas"), 100)
+    upload(
+        {"sync_finished": text_of("true"), "shortcut_version": text_of(VERSION)},
+        "confirmação final",
+    )
+    complete()
+    # The only notice, and only when something failed: a run that works says nothing.
+    failed = s.when(variable("Falhas"), 100)
+    s.notify("Health Sync: o servidor recusou parte do envio", s.joined(variable("Falhas")))
+    failed()
     return s
 
 
-def main() -> None:
+def read_skips(path: Path) -> frozenset[str]:
+    """The types to leave out, one key per line; `#` starts a comment."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    keys = frozenset(filter(None, (line.partition("#")[0].strip() for line in lines)))
+    if unknown := sorted(keys - METRICS.keys()):
+        names = ", ".join(repr(key) for key in unknown)
+        raise ValueError(f"{path}: unknown type {names}. The keys are: {', '.join(METRICS)}")
+    return keys
+
+
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Build and sign the Health Sync shortcut.")
     parser.add_argument("--url", required=True, help="the service, such as https://host")
     parser.add_argument("--name", default=NAME, help=f"the shortcut's name (default: {NAME})")
     parser.add_argument("--out", type=Path, default=Path("."), help="folder for the file")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--skip-file",
+        type=Path,
+        help="types to leave out, one key per line (default: local/skip-types.txt, if it exists)",
+    )
+    args = parser.parse_args(argv)
+    skip_file = args.skip_file or (SKIP_FILE if SKIP_FILE.exists() else None)
+    try:
+        skip = read_skips(skip_file.expanduser()) if skip_file else frozenset()
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     folder = args.out.expanduser()
     folder.mkdir(parents=True, exist_ok=True)
-    print(build(args.url, args.name).save(folder))
+    content = f"without the types in {skip_file}" if skip_file else "every type"
+    print(f"Version {VERSION}, {content}")
+    print(build(args.url, args.name, skip=skip).save(folder))
 
 
 if __name__ == "__main__":

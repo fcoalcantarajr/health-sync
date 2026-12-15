@@ -381,6 +381,27 @@ class HealthService:
                     runs[f"{prefix}{day}.json"] = (first, last)
         return runs
 
+    async def _kept_aggregates(
+        self, kinds: Iterable[str], files: dict[str, dict[str, dict[str, Any]]]
+    ) -> list[str]:
+        """The files to leave as they are: an upload's first day, when it is an aggregate.
+
+        A load grouped by day leaves one sample per day, without source: the day's total or
+        average. An unbroken upload may begin in the middle of a day, so on its first one
+        nobody can tell whether the morning came, and next to the aggregate its samples
+        would count twice. Every later day came whole, and there `_save` drops the
+        aggregate. A stored sample that the upload brings back is a reading, not an
+        aggregate, even without source.
+        """
+        sent = [[k for k in files if k.startswith(f"samples/{kind}/")] for kind in kinds]
+        first_days = [min(keys) for keys in sent if keys]
+        stored = await _gather(self._get(key) for key in first_days)
+        return [
+            key
+            for key, day in zip(first_days, stored, strict=True)
+            if any(not v.get("source") and k not in files[key] for k, v in (day or {}).items())
+        ]
+
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
         now = datetime.now(self._tz)
         files: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
@@ -394,6 +415,8 @@ class HealthService:
             files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
 
         async with self._lock:
+            # Asked while `files` holds only days with samples: `runs` adds others.
+            kept = await self._kept_aggregates(payload.complete, files)
             runs = await self._runs(payload)
             for key in runs:
                 files.setdefault(key, {})
@@ -405,6 +428,8 @@ class HealthService:
                     key: with_goal(stored.get(key, {}), today, goal)
                     for key, goal in payload.goals.items()
                 }
+            for key in kept:
+                del files[key]
             # Shielded so that cancelling the request (a client hanging up) does not
             # release the lock while upserts are still writing.
             writes = asyncio.ensure_future(
@@ -449,6 +474,8 @@ class HealthService:
             status["unknown_units"] = {key: units for key, units in flagged.items() if units}
         if payload.sync_finished:
             status["last_full_sync_at"] = at
+        if payload.shortcut_version:
+            status["shortcut_version"] = payload.shortcut_version
         async with self._gate:
             await self._store.put_json("meta/status.json", status)
 

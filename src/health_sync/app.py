@@ -112,7 +112,7 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
     @server.tool(annotations=READ_ONLY)
     async def get_health_overview() -> dict[str, Any]:
-        """Last sync time (also per data type), timezone, and each metric's unit and coverage.
+        """Last sync time, Shortcut version, timezone, and each metric's unit and coverage.
 
         `unknown_units` lists the metrics with readings in a unit this service cannot convert.
         Those readings are left out of the daily numbers; get_samples shows them as they came.
