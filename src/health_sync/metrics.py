@@ -74,6 +74,7 @@ class Metric:
     factors: Mapping[str, float] = field(default_factory=dict)  # HealthKit unit -> `unit`
     integer: bool = False  # whole counts: "8.432" is eight thousand
     versioned: bool = False  # the Watch rewrites the day's reading; only the newest counts
+    equivalent_level: bool = False  # decibels are logarithmic: average their energy over time
     nightly: bool = False  # measured during sleep: belongs to the night it ended, like sleep
 
     @property
@@ -155,7 +156,15 @@ _ALL = (
     Metric("body_fat", "Body Fat Percentage", "mean", "%", "body fat percentage", _PCT),
     Metric("bmi", "Body Mass Index", "mean", "kg/m2", "body mass index"),
     Metric("lean_mass", "Lean Body Mass", "mean", "kg", "lean body mass", _KG),
-    Metric("env_audio", "Environmental Sound Levels", "mean", "dBA", "environmental sound", _DB),
+    Metric(
+        "env_audio",
+        "Environmental Sound Levels",
+        "mean",
+        "dBA",
+        "environmental sound",
+        _DB,
+        equivalent_level=True,
+    ),
     Metric(
         "sound_reduction",
         "Environmental Sound Reduction",
@@ -164,7 +173,15 @@ _ALL = (
         "sound reduction by headphones",
         _DB,
     ),
-    Metric("headphone_audio", "Headphone Audio Levels", "mean", "dBA", "headphone audio", _DB),
+    Metric(
+        "headphone_audio",
+        "Headphone Audio Levels",
+        "mean",
+        "dBA",
+        "headphone audio",
+        _DB,
+        equivalent_level=True,
+    ),
     Metric("noise_events", "Noise Notifications", "count", "count", "loud environment alerts"),
     Metric(
         "high_hr_events",
