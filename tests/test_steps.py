@@ -149,3 +149,10 @@ async def test_day_before_is_read_only_when_it_can_matter(
     store.reads.clear()
     assert (await service.trend("steps", DAY, 1))["series"][0]["value"] == 100
     assert store.reads == [f"samples/steps/{DAY}.json", f"samples/steps/{EVE}.json"]
+
+
+async def test_midnight_tail_without_new_samples(service: HealthService) -> None:
+    await upload(service, (WATCH, -4, 6, 100))
+    assert (await service.daily_summary(DAY))["steps"] == 60
+    assert (await service.trend("steps", DAY, 1))["series"][0]["value"] == 60
+    assert (await service.weekly_summary(DAY))[0]["metrics"]["steps"]["total"] == 100

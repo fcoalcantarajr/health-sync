@@ -547,9 +547,9 @@ class HealthService:
 
         A sample is filed whole under the day it starts, and the Health app splits one that
         crosses midnight. For that the day before is read too: one more bucket call, made
-        only when the day has samples whose sources are merged.
+        for types that merge sources, even if no new sample starts today.
         """
-        if not samples or not _merges(metric, samples):
+        if not _merges(metric, samples) or day == date.min:
             return samples
         start = datetime(day.year, day.month, day.day, tzinfo=self._tz)
         eve = await self._samples(metric.key, day - timedelta(days=1))
@@ -559,7 +559,12 @@ class HealthService:
     async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
         """The stats of each day in `span` that has data, reading only days on file."""
         on_file = set(_days_on_file(await self._list(f"samples/{metric.key}/")))
-        days = [day for day in span if day in on_file]
+        days = [
+            day
+            for day in span
+            if day in on_file
+            or (metric.merge_sources and day > date.min and day - timedelta(days=1) in on_file)
+        ]
         stats = await _gather(self._stats(metric, day) for day in days)
         return {day: x for day, x in zip(days, stats, strict=True) if x is not None}
 
