@@ -308,12 +308,20 @@ class HealthService:
             sent = [x for x in payload.samples if x.type == kind]
             if not sent:
                 continue
-            run = (min(x.start for x in sent), max(x.start for x in sent))
-            days = [self._day_of(kind, x.start, x.end) for x in sent]
+            first, last = min(x.start for x in sent), max(x.start for x in sent)
+            # Samples are filed by start, or by the night they end for nightly types. A
+            # stored one that starts inside the run may then sit up to one night later.
+            nightly = timedelta(days=1 if METRICS[kind].nightly else 0)
+            days = _date_range(
+                self._day_of(kind, first, first),
+                self._day_of(kind, last, last) + nightly,
+                limit=None,
+            )
             prefix = f"samples/{kind}/"
-            on_file = _days_on_file(await self._list(prefix))
-            for day in {*days, *(d for d in on_file if min(days) <= d <= max(days))}:
-                runs[f"{prefix}{day}.json"] = run
+            on_file = set(_days_on_file(await self._list(prefix)))
+            for day in days:
+                if day in on_file:
+                    runs[f"{prefix}{day}.json"] = (first, last)
         return runs
 
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:

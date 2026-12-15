@@ -141,6 +141,21 @@ async def test_complete_upload_clears_sleep_stages_that_changed(service: HealthS
     assert night["stages_min"] == {"core": 60.0, "deep": 0.0, "rem": 60.0}
 
 
+async def test_complete_upload_finds_stages_filed_in_the_next_night(
+    service: HealthService,
+) -> None:
+    # Ending past 18:00 filed it under the next night; its corrected version ends before.
+    await upload(service, sample("sleep", at(13, 17), "Essencial", 120))
+    nap = [(16, 0, 60), (17, 0, 40), (17, 45, 10)]
+    await upload(
+        service,
+        *[sample("sleep", at(13, h, m), "Essencial", length) for h, m, length in nap],
+        sleep_complete="true",
+    )
+    nights = await service.sleep(date(2026, 12, 13), date(2026, 12, 14))
+    assert [(n["night_ending"], n["asleep_min"]) for n in nights] == [("2026-12-13", 110.0)]
+
+
 async def test_resending_the_same_data_writes_nothing(
     service: HealthService, store: MemoryStore
 ) -> None:
@@ -181,6 +196,18 @@ def test_day_stats(
     assert stats is not None
     assert (stats.value, stats.low, stats.high) == expected
     assert day_stats(METRICS[kind], []) is None
+
+
+@pytest.mark.parametrize("value", [0, 0.0, "0"])
+async def test_category_values_may_come_as_numbers(service: HealthService, value: object) -> None:
+    await upload(
+        service,
+        sample("stand_hours", at(14, 8), value, 60),
+        sample("sleep", at(14, 1), 3 if value != "0" else "3", 60),
+    )
+    day = await service.daily_summary(date(2026, 12, 14))
+    assert day["metrics"]["stand_hours"]["value"] == 1.0
+    assert day["sleep"]["stages_min"]["core"] == 60.0
 
 
 async def test_nightly_readings_belong_to_the_night_they_end(service: HealthService) -> None:

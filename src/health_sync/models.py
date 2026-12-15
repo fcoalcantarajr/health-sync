@@ -70,7 +70,10 @@ class Sample(BaseModel):
             number = parse_number(self.value, integer=metric.integer)
             object.__setattr__(self, "value", number)
         else:
-            object.__setattr__(self, "value", str(self.value).strip())
+            # A category sent as a number arrives as 3.0; its code is "3".
+            value = self.value
+            text = f"{value:g}" if isinstance(value, float) else str(value).strip()
+            object.__setattr__(self, "value", text)
         return self
 
     def key(self) -> str:
