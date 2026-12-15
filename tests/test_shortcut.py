@@ -386,3 +386,8 @@ def test_an_automatic_run_soon_after_a_full_sync_reads_nothing(phone: Phone) -> 
     phone.run(plist)  # by hand, it always goes ahead
     assert len(phone.searched) == 2 * len(METRICS)
     assert phone.notices == []
+
+
+def test_cannot_mark_an_empty_selection_as_synced() -> None:
+    with pytest.raises(ValueError, match="at least one"):
+        build(URL, skip=set(METRICS))

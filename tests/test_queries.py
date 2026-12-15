@@ -729,3 +729,11 @@ async def test_overview_indexes_history_before_the_first_new_upload(store: Memor
     assert await unknown_units(HealthService(store, TZ)) == {"weight": ["arroba"]}
     await upload(service, {**old, "unit": "kg"})
     assert await unknown_units(service) == {}
+
+
+async def test_separate_unsourced_readings_are_not_daily_totals(service: HealthService) -> None:
+    for hour in (8, 12):
+        reading = {**sample("hrv", at(14, hour), 40), "source": ""}
+        await upload(service, reading, hrv_complete=True)
+    await upload(service, sample("hrv", at(14, 16), 70), hrv_complete=True)
+    assert (await service.daily_summary(date(2026, 12, 14)))["hrv_sdnn_ms"] == 50

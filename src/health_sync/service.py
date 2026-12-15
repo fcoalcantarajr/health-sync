@@ -410,7 +410,10 @@ class HealthService:
         return [
             key
             for key, day in zip(first_days, stored, strict=True)
-            if any(not v.get("source") and k not in files[key] for k, v in (day or {}).items())
+            if day
+            and len(day) == 1
+            and all(item.get("source") for item in files[key].values())
+            and not next(iter(day.values())).get("source")
         ]
 
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:

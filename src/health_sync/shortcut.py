@@ -352,6 +352,8 @@ def build(
 ) -> Shortcut:
     """The sync shortcut, without the types in `skip`. `token`, `columns` and `groups` are for
     tests; without `token`, iOS asks for it on import."""
+    if not any(key not in skip for group in groups for key in group):
+        raise ValueError("select at least one health type")
     s = Shortcut(name, takes_input=True)
     s.comment(
         f"Versão {VERSION}. Lê do Saúde as amostras mais recentes de cada tipo e envia ao "
