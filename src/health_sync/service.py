@@ -125,6 +125,8 @@ async def _gather[T](calls: Iterable[Awaitable[T]], limit: int = IO_CONCURRENCY)
     """Await all calls, at most `limit` at a time, keeping their order.
 
     A year of history is hundreds of bucket objects; one at a time that takes minutes.
+    Every call runs to the end even when another fails, and only then is the first
+    error raised, so no write is still in flight when the caller moves on.
     """
     gate = asyncio.Semaphore(limit)
 
@@ -132,7 +134,13 @@ async def _gather[T](calls: Iterable[Awaitable[T]], limit: int = IO_CONCURRENCY)
         async with gate:
             return await call
 
-    return await asyncio.gather(*(run(c) for c in calls))
+    results = await asyncio.gather(*(run(c) for c in calls), return_exceptions=True)
+    out: list[T] = []
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+        out.append(result)
+    return out
 
 
 def _date_range(start: date, end: date, limit: int | None = MAX_RANGE_DAYS) -> list[date]:
@@ -180,7 +188,18 @@ class HealthService:
             grouped[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
 
         async with self._lock:
-            await _gather(self._upsert(key, items) for key, items in grouped.items())
+            # Shielded so that cancelling the request (a client hanging up) does not
+            # release the lock while upserts are still writing.
+            writes = asyncio.ensure_future(
+                _gather(self._upsert(key, items) for key, items in grouped.items())
+            )
+            try:
+                await asyncio.shield(writes)
+            except asyncio.CancelledError:
+                await asyncio.wait([writes])
+                if not writes.cancelled():
+                    writes.exception()  # retrieved: the cancellation is what propagates
+                raise
             await self._store.put_json(
                 "meta/status.json",
                 {

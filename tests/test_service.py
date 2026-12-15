@@ -288,6 +288,65 @@ async def test_bucket_calls_run_in_parallel_but_bounded() -> None:
     assert 1 < store.peak <= IO_CONCURRENCY
 
 
+SLOW_DAY = "samples/hrv/2026-12-02.json"
+
+
+class FlakyStore(MemoryStore):
+    """The first write of SLOW_DAY lags; writes of `failing` raise."""
+
+    def __init__(self, failing: str | None = None) -> None:
+        super().__init__()
+        self.failing = failing
+        self.lagged = False
+
+    async def put_json(self, key: str, value: Any) -> None:
+        if key == self.failing:
+            raise RuntimeError("bucket unavailable")
+        if key == SLOW_DAY and not self.lagged:
+            self.lagged = True
+            await asyncio.sleep(0.05)
+        await super().put_json(key, value)
+
+
+def hrv(day: str, hour: str, value: float) -> dict:
+    return s("hrv", f"{day}T{hour}:00:00-03:00", f"{day}T{hour}:01:00-03:00", value)
+
+
+async def _second_upload(service: HealthService) -> None:
+    later = IngestPayload.model_validate({"samples": [hrv("2026-12-02", "04", 50)]})
+    await service.ingest(later)
+    await asyncio.sleep(0.1)  # let any write the first upload left behind land
+
+
+async def test_failed_upload_finishes_its_writes_before_the_next_one() -> None:
+    # One write fails while another is still running: the lock must not be released
+    # until the running one lands, or the next upload is overwritten by a stale copy.
+    store = FlakyStore(failing="samples/hrv/2026-12-01.json")
+    service = HealthService(store, TZ)
+    upload = {"samples": [hrv("2026-12-01", "03", 40), hrv("2026-12-02", "03", 41)]}
+    first = asyncio.create_task(service.ingest(IngestPayload.model_validate(upload)))
+    await asyncio.sleep(0.01)
+    second = asyncio.create_task(_second_upload(service))
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await first
+    await second
+    assert len(await store.get_json(SLOW_DAY) or {}) == 2
+
+
+async def test_cancelled_upload_finishes_its_writes_before_the_next_one() -> None:
+    store = FlakyStore()
+    service = HealthService(store, TZ)
+    upload = {"samples": [hrv("2026-12-02", "03", 41)]}
+    first = asyncio.create_task(service.ingest(IngestPayload.model_validate(upload)))
+    await asyncio.sleep(0.01)
+    first.cancel()
+    second = asyncio.create_task(_second_upload(service))
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert len(await store.get_json(SLOW_DAY) or {}) == 2
+
+
 def test_parse_date_defaults_to_today(service: HealthService) -> None:
     assert service.parse_date(None) == service.today()
     assert service.parse_date("2026-12-01") == date(2026, 12, 1)
