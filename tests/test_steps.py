@@ -12,7 +12,7 @@ from health_sync.service import HealthService, day_stats
 from health_sync.store import MemoryStore
 
 TZ = ZoneInfo("America/Fortaleza")
-DAY = date(2026, 3, 10)
+DAY, EVE = date(2026, 3, 10), date(2026, 3, 9)
 WATCH, IPHONE, APP = "Watch de Teste", "iPhone de Teste", "Contador"
 
 # (source, start, end, steps), with times as minutes after the midnight that starts DAY
@@ -42,9 +42,26 @@ def total(*items: Row, kind: str = "steps") -> float:
     return stats.value
 
 
+class ReadLog(MemoryStore):
+    """Memory store that remembers which objects were read."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+
+    async def get_json(self, key: str) -> Any | None:
+        self.reads.append(key)
+        return await super().get_json(key)
+
+
 @pytest.fixture
-def service() -> HealthService:
-    return HealthService(MemoryStore(), TZ)
+def store() -> ReadLog:
+    return ReadLog()
+
+
+@pytest.fixture
+def service(store: ReadLog) -> HealthService:
+    return HealthService(store, TZ)
 
 
 async def upload(service: HealthService, *items: Row) -> None:
@@ -97,3 +114,38 @@ async def test_every_total_merges_and_raw_samples_stay(service: HealthService) -
     assert (await service.latest("steps"))[0]["day_total"] == 140
     raw = await service.samples("steps", DAY, DAY)
     assert [x["value"] for x in raw["samples"]] == [100, 130, 40]
+
+
+async def test_steps_across_midnight_are_split_between_the_days(service: HealthService) -> None:
+    await upload(
+        service,
+        (WATCH, -4, 6, 100),  # 23:56 to 00:06: 40 steps before midnight, 60 after
+        (IPHONE, 10, 11, 50),  # the Watch was the one counting in this quarter-hour
+        (IPHONE, 16, 17, 7),
+    )
+    days = {x["date"]: x["value"] for x in (await service.trend("steps", DAY, 2))["series"]}
+    assert days == {EVE.isoformat(): 40, DAY.isoformat(): 67}
+    assert (await service.daily_summary(DAY))["steps"] == 67
+    latest = (await service.latest("steps"))[0]
+    assert (latest["day_total"], latest["last_sample_at"]) == (67, "2026-03-10T00:17:00-03:00")
+
+
+async def test_last_steps_before_bed_keep_their_real_end(service: HealthService) -> None:
+    await upload(service, (WATCH, -4, 6, 100))
+    latest = (await service.latest("steps"))[0]
+    assert (latest["day"], latest["day_total"]) == (EVE.isoformat(), 40)
+    assert latest["last_sample_at"] == "2026-03-10T00:06:00-03:00"
+
+
+async def test_day_before_is_read_only_when_it_can_matter(
+    service: HealthService, store: ReadLog
+) -> None:
+    # A daily total names no source. Even if its last sample ran past midnight, it stays
+    # whole in its own day and nothing of it reaches the next one.
+    await upload(service, (None, -1000, 5, 8000), (WATCH, 601, 606, 100))
+    store.reads.clear()
+    assert (await service.trend("steps", EVE, 1))["series"][0]["value"] == 8000
+    assert store.reads == [f"samples/steps/{EVE}.json"]
+    store.reads.clear()
+    assert (await service.trend("steps", DAY, 1))["series"][0]["value"] == 100
+    assert store.reads == [f"samples/steps/{DAY}.json", f"samples/steps/{EVE}.json"]

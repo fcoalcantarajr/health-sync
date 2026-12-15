@@ -168,6 +168,17 @@ def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
     return sum(by_source[min(by_source)] for by_source in windows.values())
 
 
+def _part(sample: Sample, start: datetime, end: datetime) -> Sample:
+    """What a sample recorded between `start` and `end`, its value split by time."""
+    low, high = max(sample.start, start), min(sample.end, end)
+    if (low, high) == (sample.start, sample.end):
+        return sample
+    share = (high - low) / (sample.end - sample.start)
+    return sample.model_copy(
+        update={"start": low, "end": high, "value": float(sample.value) * share}
+    )
+
+
 def sleep_sessions(samples: Iterable[Sample], gap: timedelta = SESSION_GAP) -> list[list[Sample]]:
     """Split sleep samples into sessions: runs with no break longer than `gap`."""
     sessions: list[list[Sample]] = []
@@ -526,7 +537,24 @@ class HealthService:
         return sorted(items, key=lambda w: w.start)
 
     async def _stats(self, metric: Metric, day: date) -> DayStats | None:
-        return day_stats(metric, await self._samples(metric.key, day))
+        samples = await self._samples(metric.key, day)
+        return day_stats(metric, await self._split_at_midnight(metric, day, samples))
+
+    async def _split_at_midnight(
+        self, metric: Metric, day: date, samples: list[Sample]
+    ) -> list[Sample]:
+        """The samples filed under `day`, cut to what the Health app counts in that day.
+
+        A sample is filed whole under the day it starts, and the Health app splits one that
+        crosses midnight. For that the day before is read too: one more bucket call, made
+        only when the day has samples whose sources are merged.
+        """
+        if not samples or not _merges(metric, samples):
+            return samples
+        start = datetime(day.year, day.month, day.day, tzinfo=self._tz)
+        eve = await self._samples(metric.key, day - timedelta(days=1))
+        crossing = [x for x in eve if x.source and x.end > start]
+        return [_part(x, start, start + timedelta(days=1)) for x in (*crossing, *samples)]
 
     async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
         """The stats of each day in `span` that has data, reading only days on file."""
@@ -737,7 +765,7 @@ class HealthService:
         samples = await self._samples(metric.key, day)
         if not samples:
             return None
-        stats = day_stats(metric, samples)
+        stats = day_stats(metric, await self._split_at_midnight(metric, day, samples))
         newest = max(samples, key=lambda x: x.end)
         # With every unit unknown the day has no total: the newest sample goes as it came.
         if metric.kind == "mean" or stats is None:
