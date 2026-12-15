@@ -65,14 +65,24 @@ Na primeira vez que cada tipo de dado é enviado, o iOS pergunta se o atalho pod
 ### 3. Automação
 No iOS 26, uma automação é um atalho com gatilho: **+** › categoria **Automação** › escolha o gatilho › ação **Executar Atalho** › Health Sync.
 
-O gatilho precisa disparar com o iPhone desbloqueado. Com ele bloqueado, o iOS não deixa ler o Saúde e nada chega ao servidor: uma automação de **Hora do Dia** às 22:10, com o iPhone bloqueado, não fez nenhum `POST`. Por isso, prefira **App › É Aberto**, com um app que você abre todo dia. Reenviar a mesma janela é idempotente, então rodar várias vezes por dia não duplica nada.
+O gatilho precisa disparar com o iPhone desbloqueado. Com ele bloqueado, o iOS não deixa ler o Saúde e nada chega ao servidor: uma automação de **Hora do Dia** às 22:10, com o iPhone bloqueado, não fez nenhum `POST`. Por isso, prefira **App › É Aberto**, com um app que você abre todo dia. Reenviar a mesma janela é idempotente, então rodar várias vezes por dia não duplica nada. Esse gatilho não dispara quando o app é aberto pelo Espelhamento do iPhone; teste com o iPhone na mão.
 
 ### 4. Histórico (carga inicial)
-O atalho diário só cobre os últimos 3 dias. Para trazer o passado uma vez:
-1. Duplique o atalho e troque o filtro das quatro buscas para **nos últimos 365 dias**.
-2. Rode a cópia uma vez, com o iPhone desbloqueado, e confira em `get_health_overview` que a cobertura começa um ano atrás.
+O atalho diário só cobre os últimos 3 dias. Para trazer o passado uma vez, duplique o atalho e mude só a cópia. Um ano amostra por amostra não funciona: a busca de passos e a de VFC param com "Houve um problema ao executar o atalho", porque são amostras demais.
 
-Limites: cada `POST` aceita até 5 MB (um ano de passos dá uns 2 MB) e cada consulta MCP cobre até 366 dias. Para ir mais longe, rode a cópia de novo com o filtro "Data de Início está entre" para cada ano anterior.
+| Busca | Na cópia | Resultado |
+|---|---|---|
+| Passos | últimos 365 dias, **Agrupar por: Dia**, "Preencher Inf. Ausente" desligado | um total por dia |
+| FC em repouso | últimos 365 dias, sem agrupar | funciona (uma amostra por dia) |
+| VFC | últimos 365 dias, **Agrupar por: Dia**, "Preencher Inf. Ausente" desligado | uma média por dia |
+| Sono | não agrupe (os estágios se perdem); use uma janela menor, como 180 dias | ainda não testado com um ano |
+
+Cuidados:
+- As amostras agrupadas chegam **sem origem** (`source` vazio). Nos dias que o atalho diário também já enviou, elas somam com as amostras brutas e o dia fica dobrado. Depois da carga, apague dos arquivos desses dias as amostras sem origem; as brutas sempre têm origem.
+- "Agrupar por: Dia" só soma as amostras: o total diário de passos também conta duas vezes o que iPhone e Watch registram juntos (veja os problemas conhecidos no AGENTS.md).
+- Rode a cópia uma vez, com o Saúde acessível (iPhone desbloqueado ou pelo Espelhamento do iPhone), escolha "Permitir Uma Vez" nos avisos de privacidade e apague a cópia depois.
+
+Limites: cada `POST` aceita até 5 MB e cada consulta MCP cobre até 366 dias.
 
 ## Segurança do token
 - O atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.
