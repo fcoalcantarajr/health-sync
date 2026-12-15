@@ -112,7 +112,11 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
     @server.tool(annotations=READ_ONLY)
     async def get_health_overview() -> dict[str, Any]:
-        """Last sync time (also per data type), timezone, and each metric's unit and coverage."""
+        """Last sync time (also per data type), timezone, and each metric's unit and coverage.
+
+        `unknown_units` lists the metrics with readings in a unit this service cannot convert.
+        Those readings are left out of the daily numbers; get_samples shows them as they came.
+        """
         return await service.overview()
 
     @server.tool(annotations=READ_ONLY)
@@ -120,7 +124,9 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         """Everything recorded on one day: every metric, last night's sleep and workouts.
 
         Totals such as steps come as one value; readings such as heart rate also carry
-        their minimum, maximum and how many there were.
+        their minimum, maximum and how many there were. `goals` compares the day with the
+        activity goals in force on it: a null `met` means no data, not a miss. Without
+        `goals`, none was known for that day.
 
         Args:
             date: Local date YYYY-MM-DD. Defaults to today.
@@ -132,6 +138,8 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         end_date: str | None = None, weeks: int = 1
     ) -> list[dict[str, Any]]:
         """Weeks (Monday to Sunday) with daily averages, totals, sleep and workouts.
+
+        `goals` says on how many of the days with data each activity goal was met.
 
         Args:
             end_date: Any day of the last week, YYYY-MM-DD. Defaults to today.
@@ -198,7 +206,9 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
     async def get_samples(
         metric: MetricKey, start_date: str, end_date: str | None = None, limit: int = 1000
     ) -> dict[str, Any]:
-        """Individual samples of one metric, in time order, with start, end and source.
+        """Individual samples of one metric, in time order: start, end, value, unit and source.
+
+        A reading in a unit this service cannot convert keeps the value and unit it came with.
 
         Args:
             metric: One metric; get_health_overview lists each one with its unit.
@@ -213,6 +223,8 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
     @server.tool(annotations=READ_ONLY)
     async def get_latest(metric: MetricKey | None = None) -> list[dict[str, Any]]:
         """The most recent reading, or the last day's total, of one metric or of all.
+
+        A reading in a unit this service cannot convert keeps the value and unit it came with.
 
         Args:
             metric: One metric. Defaults to every metric with data.

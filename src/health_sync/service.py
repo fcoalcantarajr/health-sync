@@ -4,7 +4,8 @@ Layout in the bucket (one JSON object per metric per local day):
 
     samples/<type>/<YYYY-MM-DD>.json   {sample_key: sample}
     workouts/<YYYY-MM-DD>.json         {workout_key: workout}
-    meta/status.json                   last ingest info
+    meta/status.json                   last ingest info, unit checks per sample object
+    meta/goals.json                    {metric: {local date it took effect: goal}}
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
 without double counting. Sleep and other nightly samples are filed under the night
@@ -86,7 +87,9 @@ _SLEEP_ALIASES: dict[str, str] = {
     "nao especificado": "asleep",
 }
 _STAGES = ("core", "deep", "rem")
-_STOOD = frozenset({"stood", "em pé", "0"})
+# The labels of an hour standing; any other label is an hour without. "Ficou em pé" is how the
+# Shortcuts app translates "Stood" ("Idle" is "Ocioso"). To be confirmed in #13.
+_STOOD = frozenset({"stood", "ficou em pé", "em pé", "0"})
 
 
 def sleep_stage(value: str) -> str:
@@ -202,8 +205,13 @@ def _equivalent_level(levels: list[float], readings: list[Sample]) -> float:
 
 
 def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
-    """The samples of one day (or night) as one number, by the metric's rule."""
+    """The samples of one day (or night) as one number, by the metric's rule.
+
+    Readings in a unit the type does not know are left out; a day with no others has no value.
+    """
     items = latest_versions(samples) if metric.versioned else list(samples)
+    # After the versions: the newest one replaced the others even if its unit is unknown.
+    items = [x for x in items if metric.knows(x.unit)]
     if not items:
         return None
     if metric.kind == "minutes":
@@ -230,6 +238,20 @@ def stats_out(metric: Metric, stats: DayStats) -> dict[str, Any]:
     return out
 
 
+def unknown_units(stored: Iterable[dict[str, Any]]) -> list[str]:
+    """The units in these stored samples that their type does not know. Workouts have none."""
+    units = {(x["type"], x["unit"]) for x in stored if x.get("unit")}
+    return sorted(unit for kind, unit in units if not METRICS[kind].knows(unit))
+
+
+def reading_out(metric: Metric, sample: Sample, digits: int) -> dict[str, Any]:
+    """One reading and its unit; with a unit the type does not know, both as they came."""
+    value = float(sample.value)
+    if not metric.knows(sample.unit):
+        return {"value": value, "unit": sample.unit}
+    return {"value": round(metric.convert(value, sample.unit), digits), "unit": metric.unit}
+
+
 async def _gather[T](calls: Iterable[Awaitable[T]]) -> list[T]:
     """Await all calls and keep their order.
 
@@ -254,12 +276,29 @@ def _date_range(start: date, end: date, limit: int | None = MAX_RANGE_DAYS) -> l
     return [start + timedelta(days=i) for i in range(days)]
 
 
+def goal_on(history: dict[str, float], day: date) -> float | None:
+    """The goal in force on `day`: the newest one that had taken effect by then."""
+    started = [since for since in history if since <= day.isoformat()]
+    return history[max(started)] if started else None
+
+
+def with_goal(history: dict[str, float], day: date, goal: float) -> dict[str, float]:
+    """`history` with `goal` in force from `day`; the same history if it already was."""
+    return history if goal_on(history, day) == goal else {**history, day.isoformat(): goal}
+
+
+def goal_out(metric: Metric, goal: float, value: float | None) -> dict[str, Any]:
+    met = None if value is None else value >= goal  # no data is not a miss
+    return {"goal": goal, "value": value, "unit": metric.unit, "met": met}
+
+
 class HealthService:
     def __init__(self, store: Store, tz: ZoneInfo) -> None:
         self._store = store
         self._tz = tz
         self._lock = asyncio.Lock()
         self._gate = asyncio.Semaphore(IO_CONCURRENCY)
+        self._legacy_units: dict[str, list[str]] = {}
 
     def today(self) -> date:
         return datetime.now(self._tz).date()
@@ -289,8 +328,10 @@ class HealthService:
         key: str,
         items: dict[str, dict[str, Any]],
         run: tuple[datetime, datetime] | None,
-    ) -> tuple[int, int]:
-        """Upsert `items` into one object; return (objects written, stale items removed).
+    ) -> tuple[int, int, list[str]]:
+        """Upsert `items` into one object.
+
+        Return (objects written, stale items removed, unknown units the object now holds).
 
         With `run`, the first and last start of an unbroken upload, stored items that start
         strictly between them and are not in `items` go away: the iPhone replaced or
@@ -306,14 +347,17 @@ class HealthService:
                 if k in items or not first < datetime.fromisoformat(v["start"]) < last
             }
         merged = {**kept, **items}
+        # Also when nothing changed: the upload that stored this may have died before it could
+        # save the status, and sending it again must put that right.
+        unknown = unknown_units(merged.values())
         if merged == current:
-            return 0, 0
+            return 0, 0, unknown
         async with self._gate:
             if merged:
                 await self._store.put_json(key, merged)
             else:
                 await self._store.delete(key)
-        return 1, len(current) - len(kept)
+        return 1, len(current) - len(kept), unknown
 
     async def _runs(self, payload: IngestPayload) -> dict[str, tuple[datetime, datetime]]:
         """Each object an unbroken upload covers, with the run's first and last start."""
@@ -354,6 +398,14 @@ class HealthService:
             runs = await self._runs(payload)
             for key in runs:
                 files.setdefault(key, {})
+            if payload.goals:
+                # Saved like the samples: under the lock and the shield, and only if changed.
+                stored = await self._goals()
+                today = self.today()
+                files["meta/goals.json"] = {
+                    key: with_goal(stored.get(key, {}), today, goal)
+                    for key, goal in payload.goals.items()
+                }
             # Shielded so that cancelling the request (a client hanging up) does not
             # release the lock while upserts are still writing.
             writes = asyncio.ensure_future(
@@ -366,16 +418,19 @@ class HealthService:
                 if not writes.cancelled():
                     writes.exception()  # retrieved: the cancellation is what propagates
                 raise
-            removed = sum(r for _, r in results)
-            await self._save_status(payload, now, removed)
+            removed = sum(r for _, r, _ in results)
+            unknown = {key: units for key, (_, _, units) in zip(files, results, strict=True)}
+            await self._save_status(payload, now, removed, unknown)
         return {
             "samples": len(payload.samples),
             "workouts": len(payload.workouts),
-            "objects_written": sum(w for w, _ in results),
+            "objects_written": sum(w for w, _, _ in results),
             "stale_removed": removed,
         }
 
-    async def _save_status(self, payload: IngestPayload, now: datetime, removed: int) -> None:
+    async def _save_status(
+        self, payload: IngestPayload, now: datetime, removed: int, unknown: dict[str, list[str]]
+    ) -> None:
         counts = Counter(sample.type for sample in payload.samples)
         if payload.workouts:
             counts["workouts"] = len(payload.workouts)
@@ -389,6 +444,12 @@ class HealthService:
                 "last_ingest_removed": removed,
                 "by_type": (status.get("by_type") or {})
                 | {kind: {"at": at, "samples": n} for kind, n in counts.items()},
+            }
+            # Per object, so that an upload only speaks for the days it touched.
+            # Keep empty checks too, to distinguish a known unit from an unindexed day.
+            flagged = self._legacy_units | status.get("unknown_units", {}) | unknown
+            status["unknown_units"] = {
+                key: units for key, units in flagged.items() if key.startswith("samples/")
             }
         if payload.sync_finished:
             status["last_full_sync_at"] = at
@@ -405,6 +466,10 @@ class HealthService:
         )
 
     # ---- read side --------------------------------------------------------
+
+    async def _goals(self) -> dict[MetricKey, dict[str, float]]:
+        """Each metric's goals by the local date they took effect."""
+        return await self._get("meta/goals.json") or {}
 
     async def _samples(self, kind: str, day: date) -> list[Sample]:
         raw = await self._get(f"samples/{kind}/{day.isoformat()}.json") or {}
@@ -470,6 +535,11 @@ class HealthService:
             found = metrics.get(key)
             return None if found is None else found["value"]
 
+        goals = {
+            key: goal_out(METRICS[key], goal, value(key))
+            for key, history in (await self._goals()).items()
+            if (goal := goal_on(history, day)) is not None
+        }
         return {
             "date": day.isoformat(),
             "steps": value("steps"),
@@ -478,6 +548,7 @@ class HealthService:
             "sleep": summarize_sleep(nights.get(day, []), self._tz),
             "workouts": [self._workout_out(w) for w in await self._workouts(day)],
             "metrics": metrics,
+            **({"goals": goals} if goals else {}),
         }
 
     async def sleep(self, start: date, end: date) -> list[dict[str, Any]]:
@@ -510,6 +581,7 @@ class HealthService:
             key=lambda x: x.start,
         )
         metric = METRICS["heart_rate"]
+        readings = [x for x in readings if metric.knows(x.unit)]
         stats = day_stats(metric, readings)
         out = {**self._workout_out(w), "heart_rate": None}
         if stats is None:
@@ -591,17 +663,16 @@ class HealthService:
         }
 
     def _sample_out(self, metric: Metric, sample: Sample) -> dict[str, Any]:
-        value: float | str
         if metric.numeric:
-            value = round(metric.convert(float(sample.value), sample.unit), 3)
+            reading = reading_out(metric, sample, 3)
         elif metric.kind == "sleep":
-            value = sleep_stage(str(sample.value))
+            reading = {"value": sleep_stage(str(sample.value))}
         else:
-            value = str(sample.value)
+            reading = {"value": str(sample.value)}
         return {
             "start": self._local(sample.start),
             "end": self._local(sample.end),
-            "value": value,
+            **reading,
             "source": sample.source,
         }
 
@@ -619,18 +690,13 @@ class HealthService:
             summary = summarize_sleep((await self._sleep_by_night(day, day)).get(day, []), self._tz)
             return None if summary is None else {**head, **summary}
         samples = await self._samples(metric.key, day)
-        stats = day_stats(metric, samples)
-        if stats is None:
+        if not samples:
             return None
+        stats = day_stats(metric, samples)
         newest = max(samples, key=lambda x: x.end)
-        if metric.kind == "mean":
-            value = metric.convert(float(newest.value), newest.unit)
-            return {
-                **head,
-                "value": round(value, 2),
-                "unit": metric.unit,
-                "at": self._local(newest.end),
-            }
+        # With every unit unknown the day has no total: the newest sample goes as it came.
+        if metric.kind == "mean" or stats is None or not metric.knows(newest.unit):
+            return {**head, **reading_out(metric, newest, 2), "at": self._local(newest.end)}
         return {
             **head,
             "day_total": stats.value,
@@ -648,8 +714,11 @@ class HealthService:
         series = await _gather(self._series(m, span) for m in metrics)
         nights = await self._sleep_by_night(span[0], span[-1])
         workouts = await self._workouts_between(span)
+        goals = await self._goals()
         return [
-            self._week(monday, dict(zip(WEEKLY_METRICS, series, strict=True)), nights, workouts)
+            self._week(
+                monday, dict(zip(WEEKLY_METRICS, series, strict=True)), nights, workouts, goals
+            )
             for monday in mondays
         ]
 
@@ -659,6 +728,7 @@ class HealthService:
         series: dict[MetricKey, dict[date, DayStats]],
         nights: dict[date, list[Sample]],
         workouts: list[Workout],
+        goals: dict[MetricKey, dict[str, float]],
     ) -> dict[str, Any]:
         days = [monday + timedelta(days=i) for i in range(7)]
         metrics: dict[str, Any] = {}
@@ -685,6 +755,16 @@ class HealthService:
             if (summary := summarize_sleep(nights.get(day, []), self._tz)) is not None
         ]
         done = [w for w in workouts if w.start.astimezone(self._tz).date() in days]
+        goals_met: dict[str, Any] = {}
+        for key, history in goals.items():
+            # Each day by the goal it had. A day without data is neither met nor missed.
+            met = [
+                series[key][day].value >= goal
+                for day in days
+                if day in series[key] and (goal := goal_on(history, day)) is not None
+            ]
+            if met:
+                goals_met[key] = {"days": len(met), "days_met": sum(met)}
         return {
             "week_start": monday.isoformat(),
             "week_end": days[-1].isoformat(),
@@ -699,13 +779,32 @@ class HealthService:
                 "activities": sorted({w.activity for w in done}),
             },
             "metrics": metrics,
+            **({"goals": goals_met} if goals_met else {}),
         }
+
+    async def _check_legacy_units(self, key: str) -> None:
+        stored = await self._get(key)
+        self._legacy_units[key] = unknown_units((stored or {}).values())
 
     async def overview(self) -> dict[str, Any]:
         metrics = list(METRICS.values())
         listed = await _gather(self._list(f"samples/{m.key}/") for m in metrics)
+        status = await self._get("meta/status.json")
+        flagged = status.pop("unknown_units", {}) if status else {}
+        # Older uploads predate the index. MCP reads never write to the bucket.
+        # Cache those checks until the next ingest persists them. Newer uploads win.
+        missing = [
+            k for keys in listed for k in keys if k not in flagged and k not in self._legacy_units
+        ]
+        await _gather(self._check_legacy_units(key) for key in missing)
+        flagged = self._legacy_units | flagged
         coverage: dict[str, Any] = {}
+        unknown: dict[str, list[str]] = {}
         for metric, keys in zip(metrics, listed, strict=True):
+            # Judged again here: the type may have learned the unit since it was stored.
+            units = {u for key in keys for u in flagged.get(key, []) if not metric.knows(u)}
+            if units:
+                unknown[metric.key] = sorted(units)
             if days := _days_on_file(keys):
                 coverage[metric.key] = {
                     "label": metric.label,
@@ -717,9 +816,10 @@ class HealthService:
         return {
             "timezone": str(self._tz),
             "today": self.today().isoformat(),
-            "status": await self._get("meta/status.json"),
+            "status": status,
             "coverage": coverage,
             "no_data": [m.key for m in metrics if m.key not in coverage],
+            "unknown_units": unknown,
         }
 
 

@@ -32,7 +32,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 |---|---|---|
 | Atividade | `stepCount` → `steps` | No ar; ainda soma iPhone e Watch em dobro |
 | Atividade | `distanceWalkingRunning` → `distance`, `flightsClimbed` → `flights`, `activeEnergyBurned` → `active_energy`, `basalEnergyBurned` → `basal_energy`, `exerciseTime` → `exercise_min`, `appleStandTime` → `stand_min`, `appleStandHours` → `stand_hours`, `timeInDaylight` → `daylight_min`, `mindfulSession` → `mindful_min` | Servidor pronto |
-| Metas | `activeEnergyBurnedGoal`, `appleExerciseTimeGoal`, `appleStandHoursGoal` | Falta |
+| Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | Servidor pronto |
 | Coração | `restingHeartRate` → `resting_hr`, `heartRateVariability` → `hrv` | No ar |
 | Coração | `heartRate` → `heart_rate`, `walkingHeartRate` → `walking_hr`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | Servidor pronto |
 | Coração | `heartbeatSeries` (batimento a batimento) | Falta; a confirmar se o app Atalhos consegue ler |

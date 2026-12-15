@@ -302,17 +302,18 @@ SLOW_DAY = "samples/hrv/2026-12-02.json"
 
 
 class FlakyStore(MemoryStore):
-    """The first write of SLOW_DAY lags; writes of `failing` raise."""
+    """The first write of `slow` lags; writes of `failing` raise."""
 
-    def __init__(self, failing: str | None = None) -> None:
+    def __init__(self, failing: str | None = None, slow: str = SLOW_DAY) -> None:
         super().__init__()
         self.failing = failing
+        self.slow = slow
         self.lagged = False
 
     async def put_json(self, key: str, value: Any) -> None:
         if key == self.failing:
             raise RuntimeError("bucket unavailable")
-        if key == SLOW_DAY and not self.lagged:
+        if key == self.slow and not self.lagged:
             self.lagged = True
             await asyncio.sleep(0.05)
         await super().put_json(key, value)
@@ -355,6 +356,21 @@ async def test_cancelled_upload_finishes_its_writes_before_the_next_one() -> Non
         await first
     await second
     assert len(await store.get_json(SLOW_DAY) or {}) == 2
+
+
+async def test_cancelled_upload_finishes_its_goals_before_the_next_one() -> None:
+    # Both uploads rewrite the same object: without the lock and the shield, one is lost.
+    store = FlakyStore(slow="meta/goals.json")
+    service = HealthService(store, TZ)
+    first = asyncio.create_task(service.ingest(IngestPayload(goal_active_energy=500)))
+    await asyncio.sleep(0.01)
+    first.cancel()
+    second = asyncio.create_task(service.ingest(IngestPayload(goal_exercise_min=30)))
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    await asyncio.sleep(0.1)  # let any write the first upload left behind land
+    assert set(await store.get_json("meta/goals.json")) == {"active_energy", "exercise_min"}
 
 
 async def test_resting_hr_counts_only_the_latest_version(service: HealthService) -> None:

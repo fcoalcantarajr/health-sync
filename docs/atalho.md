@@ -27,6 +27,9 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 
 - `<tipo>_complete`: `true` quando o envio traz todas as amostras do tipo entre a primeira e a última dele. Toda busca ordenada por data é assim, com ou sem limite. O servidor então apaga o que guardou nesse intervalo e o Saúde não tem mais. Não mande numa carga com "Agrupar por: Dia".
 - `sync_finished`: `true` num último envio, depois que todos os tipos chegaram. É o que `GET /ingest/recent` consulta para dizer se vale a pena sincronizar de novo.
+- `goal_active_energy` (kcal), `goal_exercise_min` (minutos) e `goal_stand_hours` (horas): as metas diárias de atividade, como número ou texto (`500`, `1.200`, `12`). Ausente ou vazio não muda nada. Zero, negativo ou texto que não é número recusa o envio inteiro com 422.
+  - Cada meta vale a partir do dia em que chega. Os dias anteriores ficam com a antiga, ou sem meta; de vários envios no mesmo dia, vale o último.
+  - Podem ir em todo envio: o servidor só grava quando a meta muda. O resumo do dia mostra a meta, o valor e se ela foi batida; o da semana, em quantos dias.
 - Com `POST /ingest?reply=text`, o servidor responde só `accepted`, mais fácil de testar no atalho do que um JSON.
 
 ## Passo a passo

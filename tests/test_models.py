@@ -157,3 +157,28 @@ def test_columns_say_when_a_type_is_complete() -> None:
 def test_bad_flags_and_samples_are_rejected(data: dict) -> None:
     with pytest.raises(ValidationError):
         IngestPayload.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    ("fields", "goals"),
+    [
+        ({"goal_active_energy": 500}, {"active_energy": 500.0}),
+        ({"goal_active_energy": "1.200"}, {"active_energy": 1200.0}),
+        ({"goal_active_energy": "1.200,5"}, {"active_energy": 1200.5}),
+        ({"goal_exercise_min": " 30 "}, {"exercise_min": 30.0}),
+        ({"goal_stand_hours": "12"}, {"stand_hours": 12.0}),
+        ({"goal_active_energy": "", "goal_exercise_min": " ", "goal_stand_hours": None}, {}),
+        ({}, {}),
+    ],
+)
+def test_goals_come_as_numbers_text_or_blank(fields: dict, goals: dict[str, float]) -> None:
+    assert IngestPayload.model_validate(fields).goals == goals
+
+
+@pytest.mark.parametrize(
+    "raw", [0, "0,0", "-30", "trinta", "nan", "inf", True, pytest.param(10**400, id="huge")]
+)
+def test_bad_goals_are_rejected_by_name(raw: object) -> None:
+    with pytest.raises(ValidationError) as error:
+        IngestPayload.model_validate({"goal_exercise_min": raw, "goal_stand_hours": 12})
+    assert [x["loc"] for x in error.value.errors()] == [("goal_exercise_min",)]

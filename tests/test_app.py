@@ -158,6 +158,27 @@ def test_mcp_tools(client: TestClient) -> None:
     assert wrong["isError"] is True
 
 
+def test_goals_go_from_the_upload_to_the_daily_summary(client: TestClient) -> None:
+    def todays_goals() -> dict | None:
+        call = rpc("tools/call", {"name": "get_daily_summary", "arguments": {}})
+        answer = client.post("/mcp", content=call, headers={**MCP_HEADERS, **_auth(MCP)})
+        return answer.json()["result"]["structuredContent"].get("goals")
+
+    bad = {**PAYLOAD, "goal_active_energy": "0", "goal_exercise_min": "x", "goal_stand_hours": "12"}
+    refused = client.post("/ingest", json=bad, headers=_auth(INGEST))
+    assert refused.status_code == 422
+    named = [x["loc"] for x in refused.json()["details"]]
+    assert named == [["goal_active_energy"], ["goal_exercise_min"]]
+    assert todays_goals() is None  # the whole upload is refused, the valid goal included
+
+    goals = {"goal_active_energy": "1.200", "goal_stand_hours": ""}
+    accepted = client.post("/ingest", json=goals, headers=_auth(INGEST))
+    assert (accepted.status_code, accepted.json()["objects_written"]) == (200, 1)
+    assert todays_goals() == {
+        "active_energy": {"goal": 1200.0, "value": None, "unit": "kcal", "met": None}
+    }
+
+
 def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("INGEST_TOKEN", raising=False)
     monkeypatch.delenv("MCP_TOKEN", raising=False)

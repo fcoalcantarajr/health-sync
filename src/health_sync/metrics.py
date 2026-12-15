@@ -83,22 +83,39 @@ class Metric:
 
     def convert(self, value: float, unit: str | None) -> float:
         """`value` in `self.unit`. An unknown unit leaves the value as it came."""
-        if unit in ("degF", "°F"):
-            return (value - 32) * 5 / 9
-        return value * self.factors.get(unit or "", 1.0)
+        if self.unit == "°C" and unit in ("degF", "°F"):
+            value -= 32
+        return value * self.factors.get(unit or self.unit, 1.0)
+
+    def knows(self, unit: str | None) -> bool:
+        """Whether `convert` can read `unit`: the type's own, one in `factors`, or none given.
+
+        Readings in any other unit must stay out of the day's numbers. Only numbers have a
+        unit, so a category never has an unknown one.
+        """
+        return not self.numeric or not unit or unit == self.unit or unit in self.factors
 
 
+# What each unit is worth in the unit the tools report. The names are HealthKit's, plus a
+# few common spellings. A type knows its own unit and the ones in its table, no others.
 _ENERGY = {"kcal": 1.0, "Cal": 1.0, "kJ": 1 / 4.184, "J": 1 / 4184, "cal": 0.001}
 _KM = {"km": 1.0, "m": 0.001, "mi": 1.609344, "ft": 0.0003048}
 _MIN = {"min": 1.0, "s": 1 / 60, "hr": 60.0, "h": 60.0}
 _KG = {"kg": 1.0, "g": 0.001, "lb": 0.45359237, "st": 6.35029318}
 _BPM = {"count/min": 1.0, "count/s": 60.0}
 _DB = {"dBASPL": 1.0, "dBHL": 1.0, "dB": 1.0}
+# Health keeps 15.2% as 0.152. If the iPhone sends it that way too (open in #13), 100.0 here
+# is the whole change: reads convert, so it also corrects what is already in the bucket.
 _PCT = {"%": 1.0}
 _MPS = {"m/s": 1.0, "km/hr": 1 / 3.6, "km/h": 1 / 3.6, "mi/hr": 0.44704, "ft/s": 0.3048}
 _KMH = {"km/hr": 1.0, "km/h": 1.0, "m/s": 3.6, "mi/hr": 1.609344}
 _CM = {"cm": 1.0, "m": 100.0, "mm": 0.1, "in": 2.54, "ft": 30.48}
 _METERS = {"m": 1.0, "km": 1000.0, "ft": 0.3048, "mi": 1609.344}
+_CELSIUS = {"degC": 1.0, "degF": 5 / 9, "°F": 5 / 9}  # after `convert` takes 32 off °F
+# The type's own unit, under HealthKit's name for it.
+_VO2 = {"mL/min·kg": 1.0}
+_BMI = {"count": 1.0}
+_MET = {"kcal/hr·kg": 1.0}
 
 _ALL = (
     Metric("steps", "Steps", "sum", "count", "steps", integer=True),
@@ -141,9 +158,10 @@ _ALL = (
         "mean",
         "°C",
         "wrist temperature during sleep",
+        _CELSIUS,
         nightly=True,
     ),
-    Metric("vo2max", "Cardio Fitness", "mean", "mL/kg/min", "cardio fitness (VO2 max)"),
+    Metric("vo2max", "Cardio Fitness", "mean", "mL/kg/min", "cardio fitness (VO2 max)", _VO2),
     Metric(
         "breathing_disturbances",
         "Breathing Disturbances",
@@ -154,7 +172,7 @@ _ALL = (
     ),
     Metric("weight", "Weight", "mean", "kg", "body weight", _KG),
     Metric("body_fat", "Body Fat Percentage", "mean", "%", "body fat percentage", _PCT),
-    Metric("bmi", "Body Mass Index", "mean", "kg/m2", "body mass index"),
+    Metric("bmi", "Body Mass Index", "mean", "kg/m2", "body mass index", _BMI),
     Metric("lean_mass", "Lean Body Mass", "mean", "kg", "lean body mass", _KG),
     Metric(
         "env_audio",
@@ -198,7 +216,7 @@ _ALL = (
     Metric("six_minute_walk", "Six-Minute Walk", "mean", "m", "six-minute walk distance", _METERS),
     Metric("stair_up_speed", "Stair Speed: Up", "mean", "m/s", "stair ascent speed", _MPS),
     Metric("stair_down_speed", "Stair Speed: Down", "mean", "m/s", "stair descent speed", _MPS),
-    Metric("physical_effort", "Physical Effort", "mean", "MET", "physical effort"),
+    Metric("physical_effort", "Physical Effort", "mean", "MET", "physical effort", _MET),
     Metric("sleep", "Sleep", "sleep", "min", "sleep", nightly=True),
 )
 METRICS: Mapping[str, Metric] = MappingProxyType({m.key: m for m in _ALL})
