@@ -27,7 +27,7 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from health_sync.metrics import METRICS, Metric, MetricKey
-from health_sync.models import IngestPayload, Sample, Workout
+from health_sync.models import WORKOUT, IngestPayload, Sample, Workout
 from health_sync.store import IO_CONCURRENCY, Store
 
 MAX_RANGE_DAYS = 366
@@ -363,6 +363,16 @@ class HealthService:
         """Each object an unbroken upload covers, with the run's first and last start."""
         runs: dict[str, tuple[datetime, datetime]] = {}
         for kind in payload.complete:
+            if kind == WORKOUT:
+                if payload.workouts:
+                    starts = [w.start for w in payload.workouts]
+                    first, last = min(starts), max(starts)
+                    low = first.astimezone(self._tz).date()
+                    high = last.astimezone(self._tz).date()
+                    for day in _days_on_file(await self._list("workouts/")):
+                        if low <= day <= high:
+                            runs[f"workouts/{day}.json"] = (first, last)
+                continue
             sent = [x for x in payload.samples if x.type == kind]
             if not sent:
                 continue
