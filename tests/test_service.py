@@ -6,7 +6,13 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from health_sync.models import IngestPayload, Sample
-from health_sync.service import HealthService, night_of, sleep_stage, summarize_sleep
+from health_sync.service import (
+    HealthService,
+    latest_versions,
+    night_of,
+    sleep_stage,
+    summarize_sleep,
+)
 from health_sync.store import IO_CONCURRENCY, MemoryStore
 
 TZ = ZoneInfo("America/Fortaleza")
@@ -345,6 +351,33 @@ async def test_cancelled_upload_finishes_its_writes_before_the_next_one() -> Non
         await first
     await second
     assert len(await store.get_json(SLOW_DAY) or {}) == 2
+
+
+async def test_resting_hr_counts_only_the_latest_version(service: HealthService) -> None:
+    # The Watch rewrites the day's resting HR with the same start and a later end;
+    # every version is stored, the Health app shows the newest one.
+    start = "2026-12-14T13:25:00-03:00"
+    versions = [("17:19", 99), ("17:36", 98), ("20:09", 90), ("21:33", 88)]
+    samples = [s("resting_hr", start, f"2026-12-14T{end}:00-03:00", v) for end, v in versions]
+    samples.append(s("resting_hr", start, "2026-12-14T21:40:00-03:00", 70, "Outro relógio"))
+    await service.ingest(IngestPayload.model_validate({"samples": samples}))
+
+    day = await service.daily_summary(date(2026, 12, 14))
+    assert day["resting_hr_bpm"] == 79.0  # newest Watch version (88) and the other source (70)
+    trend = await service.trend("resting_hr", date(2026, 12, 14), 1)
+    assert trend["series"] == [{"date": "2026-12-14", "value": 79.0}]
+
+
+def test_latest_versions_keeps_distinct_starts() -> None:
+    samples = [
+        Sample.model_validate(s("resting_hr", f"2026-12-{d}T07:00:00-03:00", e, v))
+        for d, e, v in [
+            (13, "2026-12-13T08:00:00-03:00", 60),
+            (14, "2026-12-14T08:00:00-03:00", 61),
+            (14, "2026-12-14T09:00:00-03:00", 62),
+        ]
+    ]
+    assert sorted(x.value for x in latest_versions(samples)) == [60, 62]
 
 
 def test_parse_date_defaults_to_today(service: HealthService) -> None:

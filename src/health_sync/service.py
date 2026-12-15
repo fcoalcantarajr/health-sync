@@ -71,6 +71,21 @@ def night_of(end: datetime, tz: ZoneInfo) -> date:
     return local.date() + timedelta(days=1) if local.hour >= 18 else local.date()
 
 
+def latest_versions(samples: Iterable[Sample]) -> list[Sample]:
+    """Keep one sample per start and source: the one that ends last.
+
+    The Watch rewrites the day's resting heart rate with the same start and a later end.
+    The upsert key includes the end, so the bucket keeps every version; the Health app
+    shows only the newest.
+    """
+    latest: dict[tuple[datetime, str | None], Sample] = {}
+    for sample in samples:
+        key = (sample.start, sample.source)
+        if key not in latest or sample.end > latest[key].end:
+            latest[key] = sample
+    return list(latest.values())
+
+
 def sleep_sessions(samples: Iterable[Sample], gap: timedelta = SESSION_GAP) -> list[list[Sample]]:
     """Split sleep samples into sessions: runs with no break longer than `gap`."""
     sessions: list[list[Sample]] = []
@@ -245,7 +260,10 @@ class HealthService:
         return nights
 
     async def _metric(self, metric: str, day: date) -> float | None:
-        values = [float(s.value) for s in await self._samples(metric, day)]
+        samples = await self._samples(metric, day)
+        if metric == "resting_hr":
+            samples = latest_versions(samples)
+        values = [float(s.value) for s in samples]
         if not values:
             return None
         if metric == "steps":

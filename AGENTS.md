@@ -39,10 +39,10 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 
 - **Chave de upsert:** `início|fim|origem`. Reenviar a mesma amostra é idempotente; se o início ou o fim mudar, vira outro registro.
 - **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias.
+- **FC de repouso:** o Watch reescreve a amostra do dia com o mesmo início e um fim novo, e o bucket guarda todas as versões (a chave inclui o fim). Na leitura vale só a versão que termina por último (`latest_versions`), como no app Saúde.
 - **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
-  - Passos: o servidor soma iPhone e Watch quando os dois contam ao mesmo tempo, e o Saúde deduplica. O histórico carregado de uma vez veio em totais diários sem origem, então ali nem dá para deduplicar.
-  - FC de repouso do dia atual: o Watch reescreve a amostra com o mesmo início e um fim novo, o servidor guarda todas as versões e tira a média.
+  - Passos: o servidor soma iPhone e Watch quando os dois contam ao mesmo tempo, e o Saúde deduplica. O histórico carregado de uma vez veio em totais diários sem origem, então ali nem dá para deduplicar. Regras simples não reproduzem o Saúde: "Watch primeiro" com rateio das sobreposições errou +8%, +11% e +40% em três dias reais, então qualquer correção precisa ser conferida contra o app em vários dias.
 - **Referência de verdade é o app Saúde no iPhone.** Outros conectores de saúde podem estar desatualizados.
 
 ## Atalho do iOS (vive no iPhone, fora do repo)
