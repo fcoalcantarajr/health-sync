@@ -27,6 +27,7 @@ def s(kind: str, start: str, end: str, value: object, source: str = "Watch") -> 
         ("Sono Profundo", "deep"),
         ("REM", "rem"),
         ("Acordado", "awake"),
+        ("Sem Dormir", "awake"),
         ("3", "core"),
         ("something", "unknown"),
     ],
@@ -89,6 +90,51 @@ def test_summarize_sleep_without_stages() -> None:
 
 def test_summarize_sleep_empty() -> None:
     assert summarize_sleep([], TZ) is None
+
+
+def test_in_bed_counts_only_in_bed_samples() -> None:
+    # The Health app shows "in bed" from the in-bed samples even when sleep runs past them.
+    samples = [
+        Sample.model_validate(x)
+        for x in [
+            s("sleep", "2026-12-12T18:00:00-03:00", "2026-12-12T21:00:00-03:00", "Essencial"),
+            s("sleep", "2026-12-13T03:00:00-03:00", "2026-12-13T07:00:00-03:00", "Na Cama"),
+            s("sleep", "2026-12-13T03:00:00-03:00", "2026-12-13T07:00:00-03:00", "REM"),
+        ]
+    ]
+    out = summarize_sleep(samples, TZ)
+    assert out is not None
+    assert out["in_bed_min"] == 240.0
+    assert out["asleep_min"] == 420.0
+
+
+async def test_session_crossing_six_pm_counts_in_the_later_night(service: HealthService) -> None:
+    # An afternoon nap that runs on into the evening: its samples ending before 18:00
+    # are stored under night 12, but the Health app counts the whole session in night 13.
+    payload = IngestPayload.model_validate(
+        {
+            "samples": [
+                s("sleep", "2026-12-11T23:00:00-03:00", "2026-12-12T07:00:00-03:00", "Essencial"),
+                s("sleep", "2026-12-12T16:00:00-03:00", "2026-12-12T16:30:00-03:00", "Profundo"),
+                s("sleep", "2026-12-12T16:30:00-03:00", "2026-12-12T16:35:00-03:00", "Sem Dormir"),
+                s("sleep", "2026-12-12T16:35:00-03:00", "2026-12-12T17:30:00-03:00", "Essencial"),
+                s("sleep", "2026-12-12T17:30:00-03:00", "2026-12-12T20:00:00-03:00", "REM"),
+                s("sleep", "2026-12-13T02:00:00-03:00", "2026-12-13T06:00:00-03:00", "Essencial"),
+            ]
+        }
+    )
+    await service.ingest(payload)
+    nights = {
+        n["night_ending"]: n for n in await service.sleep(date(2026, 12, 12), date(2026, 12, 13))
+    }
+    assert nights["2026-12-12"]["asleep_min"] == 480.0  # 23:00-07:00 only
+    assert nights["2026-12-13"]["asleep_min"] == 30 + 55 + 150 + 240
+    assert nights["2026-12-13"]["awake_min"] == 5.0
+    assert nights["2026-12-13"]["bedtime"] == "2026-12-12T16:00:00-03:00"
+    # single-night reads see the whole session too
+    assert (await service.daily_summary(date(2026, 12, 12)))["sleep"]["asleep_min"] == 480.0
+    trend = await service.trend("sleep", date(2026, 12, 13), 2)
+    assert [p["value"] for p in trend["series"]] == [8.0, 7.92]
 
 
 @pytest.fixture
