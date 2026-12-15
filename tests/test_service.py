@@ -178,7 +178,7 @@ async def test_ingest_is_idempotent_and_aggregates(service: HealthService) -> No
     )
     first = await service.ingest(payload)
     await service.ingest(payload)  # resend: must not double count
-    assert first == {"samples": 5, "workouts": 1, "objects_written": 5}
+    assert first == {"samples": 5, "workouts": 1, "objects_written": 5, "stale_removed": 0}
 
     day = await service.daily_summary(date(2026, 12, 14))
     assert day["steps"] == 8432
@@ -211,12 +211,16 @@ async def test_ingest_is_idempotent_and_aggregates(service: HealthService) -> No
 
     overview = await service.overview()
     assert overview["coverage"]["steps"] == {
+        "label": "steps",
+        "unit": "count",
         "first_day": "2026-12-14",
         "last_day": "2026-12-14",
         "days": 1,
     }
     assert overview["coverage"]["workouts"]["days"] == 1
+    assert "heart_rate" in overview["no_data"] and "steps" not in overview["no_data"]
     assert overview["status"]["last_ingest_samples"] == 1
+    assert set(overview["status"]["by_type"]) == {"steps", "resting_hr", "hrv", "sleep", "workouts"}
 
 
 async def test_range_limits(service: HealthService) -> None:

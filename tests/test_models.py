@@ -1,7 +1,10 @@
+from datetime import UTC, datetime, timedelta
+
 import pytest
 from pydantic import ValidationError
 
-from health_sync.models import Sample, Workout, parse_number
+from health_sync.metrics import METRICS
+from health_sync.models import IngestPayload, Sample, Workout, parse_number
 
 
 @pytest.mark.parametrize(
@@ -115,3 +118,49 @@ def test_columns_length_mismatch_rejected() -> None:
         IngestPayload.model_validate(
             {"hrv_start": "2026-12-14T01:00:00-03:00", "hrv_end": "", "hrv_value": "40"}
         )
+
+
+def test_every_metric_is_accepted_and_unknown_ones_are_not() -> None:
+    start, end = "2026-12-14T08:00:00-03:00", "2026-12-14T08:01:00-03:00"
+    for metric in METRICS.values():
+        value: object = "1,5" if metric.numeric else "Essencial"
+        sample = Sample.model_validate(
+            {"type": metric.key, "start": start, "end": end, "value": value}
+        )
+        assert sample.value == (1.5 if metric.numeric else "Essencial")
+    with pytest.raises(ValidationError, match="unknown sample type"):
+        Sample.model_validate({"type": "blood", "start": start, "end": end, "value": 1})
+
+
+def test_columns_carry_their_window() -> None:
+    before = datetime.now(UTC)
+    payload = IngestPayload.model_validate(
+        {
+            "heart_rate_start": "2026-12-14T08:00:00-03:00\n2026-12-14T08:05:00-03:00",
+            "heart_rate_end": "2026-12-14T08:00:00-03:00\n2026-12-14T08:05:00-03:00",
+            "heart_rate_value": "61\n64,5",
+            "heart_rate_unit": "count/min\ncount/min",
+            "heart_rate_days": "3",
+            "steps_days": "",
+            "sync_finished": "true",
+        }
+    )
+    assert [x.value for x in payload.samples] == [61.0, 64.5]
+    assert list(payload.windows) == ["heart_rate"]  # an empty window is no window
+    start = payload.windows["heart_rate"] + timedelta(days=3)
+    assert before <= start <= datetime.now(UTC)
+    assert payload.sync_finished is True
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"heart_rate_days": "0"},
+        {"heart_rate_days": "90"},  # longer than any sync window
+        {"heart_rate_days": "três"},
+        {"samples": "x", "steps_start": "2026-12-14T08:00:00-03:00"},
+    ],
+)
+def test_bad_windows_and_samples_are_rejected(data: dict) -> None:
+    with pytest.raises(ValidationError):
+        IngestPayload.model_validate(data)

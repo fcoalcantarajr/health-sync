@@ -13,11 +13,12 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from health_sync.metrics import MetricKey
 from health_sync.models import IngestPayload
-from health_sync.service import HealthService, TrendMetric
+from health_sync.service import HealthService, TrendStat
 from health_sync.store import S3Store, Store
 
 MAX_INGEST_BYTES = 5 * 1024 * 1024
@@ -99,27 +100,44 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         name="health-sync",
         instructions=(
             "Read-only Apple Health data for one person, pushed from their iPhone by a "
-            "Shortcut. Dates are local (YYYY-MM-DD) in the reported timezone. A night of "
-            "sleep belongs to the morning it ended. Ranges and trends cover up to 366 days "
-            "per call. Data is only as fresh as the last Shortcut run and only goes back "
-            "as far as get_health_overview's coverage: check it when freshness or history "
-            "matters."
+            "Shortcut: activity, heart, sleep, body, hearing, mobility and workouts. Dates "
+            "are local (YYYY-MM-DD) in the reported timezone. A night of sleep belongs to "
+            "the morning it ended; wrist temperature and breathing disturbances follow the "
+            "same rule. Ranges and trends cover up to 366 days per call. Data is only as "
+            "fresh as the last Shortcut run and only goes back as far as "
+            "get_health_overview's coverage, which also lists every metric with its unit: "
+            "check it when freshness, history or the right metric matters."
         ),
     )
 
     @server.tool(annotations=READ_ONLY)
     async def get_health_overview() -> dict[str, Any]:
-        """Last sync time, timezone and which days have data for each metric."""
+        """Last sync time (also per data type), timezone, and each metric's unit and coverage."""
         return await service.overview()
 
     @server.tool(annotations=READ_ONLY)
     async def get_daily_summary(date: str | None = None) -> dict[str, Any]:
-        """Steps, resting heart rate, HRV, last night's sleep and workouts for one day.
+        """Everything recorded on one day: every metric, last night's sleep and workouts.
+
+        Totals such as steps come as one value; readings such as heart rate also carry
+        their minimum, maximum and how many there were.
 
         Args:
             date: Local date YYYY-MM-DD. Defaults to today.
         """
         return await service.daily_summary(service.parse_date(date))
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_weekly_summary(
+        end_date: str | None = None, weeks: int = 1
+    ) -> list[dict[str, Any]]:
+        """Weeks (Monday to Sunday) with daily averages, totals, sleep and workouts.
+
+        Args:
+            end_date: Any day of the last week, YYYY-MM-DD. Defaults to today.
+            weeks: How many weeks, oldest first (1-12). Defaults to 1.
+        """
+        return await service.weekly_summary(service.parse_date(end_date), weeks)
 
     @server.tool(annotations=READ_ONLY)
     async def get_sleep(start_date: str, end_date: str | None = None) -> list[dict[str, Any]]:
@@ -142,17 +160,64 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         return await service.workouts(service.parse_date(start_date), service.parse_date(end_date))
 
     @server.tool(annotations=READ_ONLY)
+    async def get_workout_heart_rate(
+        start_date: str, end_date: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Heart rate during each workout: average, minimum, maximum and a series over time.
+
+        Args:
+            start_date: First day, YYYY-MM-DD.
+            end_date: Last day, YYYY-MM-DD. Defaults to today. Max range 31 days.
+        """
+        return await service.workout_heart_rate(
+            service.parse_date(start_date), service.parse_date(end_date)
+        )
+
+    @server.tool(annotations=READ_ONLY)
     async def get_trend(
-        metric: TrendMetric, days: int = 30, end_date: str | None = None
+        metric: MetricKey,
+        days: int = 30,
+        end_date: str | None = None,
+        stat: TrendStat = "value",
     ) -> dict[str, Any]:
         """Daily series with average, min and max for one metric.
 
+        The daily value is the day's total for activity metrics (steps, energy, minutes),
+        the average for readings (heart rate, HRV, weight), and hours asleep for sleep.
+
         Args:
-            metric: steps, resting_hr (bpm), hrv (SDNN ms) or sleep (hours asleep).
+            metric: One metric; get_health_overview lists each one with its unit.
             days: Number of days ending at end_date (1-366). Defaults to 30.
             end_date: Last day, YYYY-MM-DD. Defaults to today.
+            stat: For readings, "min" or "max" gives each day's lowest or highest
+                instead of its average. Defaults to "value".
         """
-        return await service.trend(metric, service.parse_date(end_date), days)
+        return await service.trend(metric, service.parse_date(end_date), days, stat)
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_samples(
+        metric: MetricKey, start_date: str, end_date: str | None = None, limit: int = 1000
+    ) -> dict[str, Any]:
+        """Individual samples of one metric, in time order, with start, end and source.
+
+        Args:
+            metric: One metric; get_health_overview lists each one with its unit.
+            start_date: First day, YYYY-MM-DD.
+            end_date: Last day, YYYY-MM-DD. Defaults to today. Max range 31 days.
+            limit: Most samples to return (1-5000). Defaults to 1000.
+        """
+        return await service.samples(
+            metric, service.parse_date(start_date), service.parse_date(end_date), limit
+        )
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_latest(metric: MetricKey | None = None) -> list[dict[str, Any]]:
+        """The most recent reading, or the last day's total, of one metric or of all.
+
+        Args:
+            metric: One metric. Defaults to every metric with data.
+        """
+        return await service.latest(metric)
 
     @server.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> Response:
@@ -171,7 +236,26 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         except ValidationError as exc:
             errors = exc.errors(include_url=False, include_context=False, include_input=False)
             return JSONResponse({"error": "invalid payload", "details": errors[:20]}, 422)
-        return JSONResponse({"ok": True, **await service.ingest(payload)})
+        result = await service.ingest(payload)
+        # The Shortcut can test a plain word more reliably than a field of a JSON answer.
+        if request.query_params.get("reply") == "text":
+            return PlainTextResponse("accepted")
+        return JSONResponse({"ok": True, **result})
+
+    @server.custom_route("/ingest/recent", methods=["GET"])
+    async def recent_sync(request: Request) -> Response:
+        """`recent` when every type synced within `minutes`, else `due`.
+
+        An automation may fire many times an hour; the Shortcut asks before sending it all.
+        """
+        if not _bearer_ok(request.headers.get("authorization"), settings.ingest_token):
+            return JSONResponse({"error": "unauthorized"}, 401)
+        try:
+            within = float(request.query_params.get("minutes", "60"))
+        except ValueError:
+            return JSONResponse({"error": "minutes must be a number"}, 422)
+        since = await service.minutes_since_full_sync()
+        return PlainTextResponse("recent" if since is not None and since < within else "due")
 
     app = server.streamable_http_app(
         stateless_http=True,

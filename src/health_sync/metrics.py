@@ -1,0 +1,190 @@
+"""The Health data types this service knows, and how each one adds up per day.
+
+A metric has a short key, used in the upload columns, in the bucket layout and by the
+tools, and the type's English name in the Health app. The Shortcut stores that English
+name even when the iPhone is in Portuguese, so it must match exactly: a name the iPhone
+does not know imports without error and finds nothing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from types import MappingProxyType
+from typing import Literal, get_args
+
+# How the samples of one day become one number:
+#   sum      total of the values (steps, energy)
+#   mean     average, minimum and maximum of the readings (heart rate)
+#   minutes  minutes covered by the samples, overlaps once (mindful minutes)
+#   count    number of samples (notifications)
+#   stand    hours in which the person stood
+#   sleep    regrouped into nights; see service.summarize_sleep
+Kind = Literal["sum", "mean", "minutes", "count", "stand", "sleep"]
+
+MetricKey = Literal[
+    "steps",
+    "distance",
+    "flights",
+    "active_energy",
+    "basal_energy",
+    "exercise_min",
+    "stand_min",
+    "stand_hours",
+    "daylight_min",
+    "mindful_min",
+    "heart_rate",
+    "resting_hr",
+    "walking_hr",
+    "hrv",
+    "respiratory_rate",
+    "oxygen",
+    "wrist_temp",
+    "vo2max",
+    "breathing_disturbances",
+    "weight",
+    "body_fat",
+    "bmi",
+    "lean_mass",
+    "env_audio",
+    "sound_reduction",
+    "headphone_audio",
+    "noise_events",
+    "high_hr_events",
+    "walking_steadiness",
+    "walking_asymmetry",
+    "double_support",
+    "walking_speed",
+    "step_length",
+    "six_minute_walk",
+    "stair_up_speed",
+    "stair_down_speed",
+    "physical_effort",
+    "sleep",
+]
+
+
+@dataclass(frozen=True)
+class Metric:
+    key: str
+    health_name: str
+    kind: Kind
+    unit: str  # the unit the tools report
+    label: str
+    factors: Mapping[str, float] = field(default_factory=dict)  # HealthKit unit -> `unit`
+    integer: bool = False  # whole counts: "8.432" is eight thousand
+    versioned: bool = False  # the Watch rewrites the day's reading; only the newest counts
+    nightly: bool = False  # measured during sleep: belongs to the night it ended, like sleep
+
+    @property
+    def numeric(self) -> bool:
+        return self.kind in ("sum", "mean")
+
+    def convert(self, value: float, unit: str | None) -> float:
+        """`value` in `self.unit`. An unknown unit leaves the value as it came."""
+        if unit in ("degF", "°F"):
+            return (value - 32) * 5 / 9
+        return value * self.factors.get(unit or "", 1.0)
+
+
+_ENERGY = {"kcal": 1.0, "Cal": 1.0, "kJ": 1 / 4.184, "J": 1 / 4184, "cal": 0.001}
+_KM = {"km": 1.0, "m": 0.001, "mi": 1.609344, "ft": 0.0003048}
+_MIN = {"min": 1.0, "s": 1 / 60, "hr": 60.0, "h": 60.0}
+_KG = {"kg": 1.0, "g": 0.001, "lb": 0.45359237, "st": 6.35029318}
+_BPM = {"count/min": 1.0, "count/s": 60.0}
+_DB = {"dBASPL": 1.0, "dBHL": 1.0, "dB": 1.0}
+_PCT = {"%": 1.0}
+_MPS = {"m/s": 1.0, "km/hr": 1 / 3.6, "km/h": 1 / 3.6, "mi/hr": 0.44704, "ft/s": 0.3048}
+_KMH = {"km/hr": 1.0, "km/h": 1.0, "m/s": 3.6, "mi/hr": 1.609344}
+_CM = {"cm": 1.0, "m": 100.0, "mm": 0.1, "in": 2.54, "ft": 30.48}
+_METERS = {"m": 1.0, "km": 1000.0, "ft": 0.3048, "mi": 1609.344}
+
+_ALL = (
+    Metric("steps", "Steps", "sum", "count", "steps", integer=True),
+    Metric(
+        "distance", "Walking + Running Distance", "sum", "km", "walking + running distance", _KM
+    ),
+    Metric("flights", "Flights Climbed", "sum", "count", "flights of stairs climbed", integer=True),
+    Metric("active_energy", "Active Energy", "sum", "kcal", "active energy burned", _ENERGY),
+    Metric("basal_energy", "Resting Energy", "sum", "kcal", "resting energy burned", _ENERGY),
+    Metric("exercise_min", "Exercise Minutes", "sum", "min", "Apple exercise minutes", _MIN),
+    Metric("stand_min", "Stand Minutes", "sum", "min", "minutes standing", _MIN),
+    Metric("stand_hours", "Stand Hours", "stand", "hours", "hours with at least 1 min standing"),
+    Metric("daylight_min", "Time In Daylight", "sum", "min", "time in daylight", _MIN),
+    Metric("mindful_min", "Mindful Minutes", "minutes", "min", "mindful minutes"),
+    Metric("heart_rate", "Heart Rate", "mean", "bpm", "heart rate readings", _BPM),
+    Metric(
+        "resting_hr",
+        "Resting Heart Rate",
+        "mean",
+        "bpm",
+        "resting heart rate",
+        _BPM,
+        versioned=True,
+    ),
+    Metric(
+        "walking_hr",
+        "Walking Heart Rate Average",
+        "mean",
+        "bpm",
+        "average heart rate while walking",
+        _BPM,
+        versioned=True,
+    ),
+    Metric("hrv", "Heart Rate Variability", "mean", "ms", "heart rate variability (SDNN)"),
+    Metric("respiratory_rate", "Respiratory Rate", "mean", "breaths/min", "respiratory rate", _BPM),
+    Metric("oxygen", "Blood Oxygen", "mean", "%", "blood oxygen saturation", _PCT),
+    Metric(
+        "wrist_temp",
+        "Wrist Temperature",
+        "mean",
+        "°C",
+        "wrist temperature during sleep",
+        nightly=True,
+    ),
+    Metric("vo2max", "Cardio Fitness", "mean", "mL/kg/min", "cardio fitness (VO2 max)"),
+    Metric(
+        "breathing_disturbances",
+        "Breathing Disturbances",
+        "mean",
+        "count",
+        "breathing disturbances during sleep",
+        nightly=True,
+    ),
+    Metric("weight", "Weight", "mean", "kg", "body weight", _KG),
+    Metric("body_fat", "Body Fat Percentage", "mean", "%", "body fat percentage", _PCT),
+    Metric("bmi", "Body Mass Index", "mean", "kg/m2", "body mass index"),
+    Metric("lean_mass", "Lean Body Mass", "mean", "kg", "lean body mass", _KG),
+    Metric("env_audio", "Environmental Sound Levels", "mean", "dBA", "environmental sound", _DB),
+    Metric(
+        "sound_reduction",
+        "Environmental Sound Reduction",
+        "mean",
+        "dBA",
+        "sound reduction by headphones",
+        _DB,
+    ),
+    Metric("headphone_audio", "Headphone Audio Levels", "mean", "dBA", "headphone audio", _DB),
+    Metric("noise_events", "Noise Notifications", "count", "count", "loud environment alerts"),
+    Metric(
+        "high_hr_events",
+        "High Heart Rate Notifications",
+        "count",
+        "count",
+        "high heart rate alerts",
+    ),
+    Metric("walking_steadiness", "Walking Steadiness", "mean", "%", "walking steadiness", _PCT),
+    Metric("walking_asymmetry", "Walking Asymmetry", "mean", "%", "walking asymmetry", _PCT),
+    Metric("double_support", "Double Support Time", "mean", "%", "double support time", _PCT),
+    Metric("walking_speed", "Walking Speed", "mean", "km/h", "walking speed", _KMH),
+    Metric("step_length", "Walking Step Length", "mean", "cm", "walking step length", _CM),
+    Metric("six_minute_walk", "Six-Minute Walk", "mean", "m", "six-minute walk distance", _METERS),
+    Metric("stair_up_speed", "Stair Speed: Up", "mean", "m/s", "stair ascent speed", _MPS),
+    Metric("stair_down_speed", "Stair Speed: Down", "mean", "m/s", "stair descent speed", _MPS),
+    Metric("physical_effort", "Physical Effort", "mean", "MET", "physical effort"),
+    Metric("sleep", "Sleep", "sleep", "min", "sleep", nightly=True),
+)
+METRICS: Mapping[str, Metric] = MappingProxyType({m.key: m for m in _ALL})
+
+if set(METRICS) != set(get_args(MetricKey)):
+    raise RuntimeError("metrics.METRICS and metrics.MetricKey are out of step")

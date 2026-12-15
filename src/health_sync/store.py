@@ -18,6 +18,7 @@ class Store(Protocol):
     async def get_json(self, key: str) -> Any | None: ...
     async def put_json(self, key: str, value: Any) -> None: ...
     async def list_keys(self, prefix: str) -> list[str]: ...
+    async def delete(self, key: str) -> None: ...
 
 
 class MemoryStore:
@@ -33,6 +34,9 @@ class MemoryStore:
 
     async def list_keys(self, prefix: str) -> list[str]:
         return sorted(k for k in self.objects if k.startswith(prefix))
+
+    async def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
 
 
 class S3Store:
@@ -92,3 +96,6 @@ class S3Store:
             return sorted(keys)
 
         return await asyncio.to_thread(_list)
+
+    async def delete(self, key: str) -> None:
+        await asyncio.to_thread(self._client.delete_object, Bucket=self._bucket, Key=key)

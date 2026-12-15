@@ -8,13 +8,18 @@ normalise those before anything else sees them.
 from __future__ import annotations
 
 import re
-from datetime import datetime
-from typing import Literal
+from datetime import UTC, datetime, timedelta
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
-SampleType = Literal["steps", "resting_hr", "hrv", "sleep"]
-NUMERIC_TYPES: frozenset[str] = frozenset({"steps", "resting_hr", "hrv"})
+from health_sync.metrics import METRICS
 
 _THOUSANDS = re.compile(r"^\d{1,3}([.,]\d{3})+$")
 
@@ -46,7 +51,7 @@ def parse_number(raw: float | int | str, *, integer: bool = False) -> float:
 class Sample(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    type: SampleType
+    type: str
     start: datetime
     end: datetime
     value: float | str
@@ -59,8 +64,11 @@ class Sample(BaseModel):
             raise ValueError("start and end must carry a UTC offset")
         if self.end < self.start:
             raise ValueError("end is before start")
-        if self.type in NUMERIC_TYPES:
-            number = parse_number(self.value, integer=self.type == "steps")
+        metric = METRICS.get(self.type)
+        if metric is None:
+            raise ValueError(f"unknown sample type: {self.type}")
+        if metric.numeric:
+            number = parse_number(self.value, integer=metric.integer)
             object.__setattr__(self, "value", number)
         else:
             object.__setattr__(self, "value", str(self.value).strip())
@@ -104,7 +112,8 @@ class Workout(BaseModel):
 
 
 COLUMN_FIELDS = ("start", "end", "value", "unit", "source")
-SAMPLE_TYPES: tuple[str, ...] = ("steps", "resting_hr", "hrv", "sleep")
+# A sync resends a few days; a longer window is a mistake that could delete history.
+MAX_WINDOW_DAYS = 35
 
 
 def _column(raw: object) -> list[str]:
@@ -125,7 +134,7 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     samples). Row i of every column of a type is one sample.
     """
     samples: list[dict[str, object]] = []
-    for kind in SAMPLE_TYPES:
+    for kind in METRICS:
         cols = {f: _column(data.get(f"{kind}_{f}")) for f in COLUMN_FIELDS}
         rows = len(cols["start"])
         if rows == 0:
@@ -150,22 +159,51 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     return samples
 
 
+def column_windows(data: dict[str, object], now: datetime) -> dict[str, datetime]:
+    """Where each type's window starts, from the `<type>_days` fields that are filled in.
+
+    The Shortcut searches "the last N days"; counting back from `now`, a moment later,
+    can only start the window later than the search did, never earlier.
+    """
+    windows: dict[str, datetime] = {}
+    for kind in METRICS:
+        raw = str(data.get(f"{kind}_days") or "").strip()
+        if not raw:
+            continue
+        days = parse_number(raw, integer=True)
+        if not 1 <= days <= MAX_WINDOW_DAYS:
+            raise ValueError(f"{kind}_days must be 1 to {MAX_WINDOW_DAYS}")
+        windows[kind] = now - timedelta(days=days)
+    return windows
+
+
 class IngestPayload(BaseModel):
-    """Accepts `samples` (one object per sample) and/or flat columns per type."""
+    """Accepts `samples` (one object per sample) and/or flat columns per type.
+
+    `<type>_days` says the upload holds every sample of that type the iPhone has from the
+    last N days, so stored ones it lacks were replaced or deleted in Health. Uploads that
+    cover only part of a period (a history load) must not send it.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
+    windows: dict[str, AwareDatetime] = Field(default_factory=dict)
+    # Sent once every type went through, so the Shortcut can skip a run too soon after.
+    sync_finished: bool = False
 
     @model_validator(mode="before")
     @classmethod
     def _merge_columns(cls, data: object) -> object:
         if not isinstance(data, dict):
             return data
-        extra = columns_to_samples(data)
-        if not extra:
-            return data
         merged = dict(data)
-        merged["samples"] = list(data.get("samples") or []) + extra
+        extra = columns_to_samples(data)
+        if extra:
+            given = data.get("samples") or []
+            if not isinstance(given, list):
+                raise ValueError("samples must be a list")
+            merged["samples"] = [*given, *extra]
+        merged["windows"] = column_windows(data, datetime.now(UTC))
         return merged
