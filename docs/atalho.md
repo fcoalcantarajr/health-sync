@@ -124,4 +124,4 @@ Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "No
 | 422 | Data sem fuso, ou colunas de uma métrica com número de linhas diferente; a resposta lista os primeiros erros |
 | "Nenhuma Amostra Encontrada" | Tipo não reconhecido pelo iPhone (escolha na lista), permissão de leitura desligada em Ajustes › Saúde › Atalhos, ou nenhum dado no período |
 | Nada chega de madrugada | O iOS pode bloquear o Saúde com o iPhone travado; a próxima execução cobre a janela de 3 dias |
-| Passos acima do app Saúde | Problema conhecido: o servidor ainda soma iPhone e Watch quando os dois contam ao mesmo tempo |
+| Passos diferentes do app Saúde | Num dia da carga do histórico, sem origem, não dá para separar iPhone e Watch. Nos outros, veja se o Watch está acima do iPhone em Passos › Fontes de Dados e Acesso: o servidor supõe essa ordem |
