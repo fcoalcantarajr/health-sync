@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from health_sync.metrics import _KG, METRICS
+from health_sync.metrics import _KG, _PCT, METRICS
 from health_sync.models import IngestPayload, Sample
 from health_sync.service import HealthService, day_stats
 from health_sync.store import MemoryStore
@@ -430,6 +430,24 @@ async def test_overview_finds_unknown_units_without_reading_samples() -> None:
     assert overview["unknown_units"] == {"weight": ["arroba"]}
     assert "unknown_units" not in overview["status"]  # listed once, by type
     assert store.read == ["meta/status.json"]
+
+
+@pytest.mark.parametrize("unit", ["%", None])
+async def test_percentages_sent_as_fractions_read_from_0_to_100(
+    service: HealthService, monkeypatch: pytest.MonkeyPatch, unit: str | None
+) -> None:
+    # Off until #13 says what the iPhone sends; `_PCT` is all there is to change. Stored before
+    # the change and read after it: what is already in the bucket comes out right too.
+    await upload(
+        service,
+        sample("body_fat", at(14, 8), "0,152", unit=unit),
+        sample("walking_asymmetry", at(14, 8), "0,005", unit=unit),
+    )
+    monkeypatch.setitem(_PCT, "%", 100.0)
+    latest = {x["metric"]: (x["value"], x["unit"]) for x in await service.latest()}
+    assert latest == {"body_fat": (15.2, "%"), "walking_asymmetry": (0.5, "%")}
+    metrics = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
+    assert (metrics["body_fat"]["value"], metrics["walking_asymmetry"]["value"]) == (15.2, 0.5)
 
 
 # ---- weeks and workouts ---------------------------------------------------------

@@ -28,6 +28,7 @@ def test_registry_is_consistent() -> None:
         ("hrv", 40, "unheard-of", 40.0),  # an unknown unit leaves the value as it came
         ("weight", 80, "degF", 80.0),  # so does one that only other types know
         ("steps", 10, None, 10.0),
+        ("body_fat", 15.2, "%", 15.2),  # as sent: `_PCT` is not set for fractions yet
     ],
 )
 def test_convert(key: str, value: float, unit: str | None, expected: float) -> None:
