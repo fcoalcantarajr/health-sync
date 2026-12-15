@@ -1,83 +1,81 @@
 # Montando o Atalho "Health Sync"
 
-Arquivos `.shortcut` não assinados não podem ser importados, então o atalho é montado à mão no app Atalhos. Leva uns 15 minutos.
+O atalho lê os últimos 3 dias do Apple Health e faz um `POST /ingest` por métrica. Cada campo vai como uma coluna de texto, uma linha por amostra. Assim o atalho não precisa de "Repetir com Cada", que leva minutos com algumas centenas de amostras.
 
 ## Formato que o servidor espera
 
+Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<tipo>_value`, `<tipo>_unit` e `<tipo>_source`. Cada campo é um texto com os itens separados por quebra de linha, e a linha *i* de cada campo forma a amostra *i*.
+
 ```json
 {
-  "samples": [
-    {"type": "steps", "start": "2026-12-14T00:00:00-03:00", "end": "2026-12-14T23:59:59-03:00",
-     "value": "8.432", "unit": "count", "source": "iPhone"}
-  ],
-  "workouts": [
-    {"activity": "Corrida", "start": "2026-12-14T06:00:00-03:00", "end": "2026-12-14T06:40:00-03:00",
-     "energy_kcal": "350", "distance_km": "5,2", "source": "Apple Watch"}
-  ]
+  "steps_start": "2026-12-14T08:00:00-03:00\n2026-12-14T08:10:00-03:00",
+  "steps_end": "2026-12-14T08:05:00-03:00\n2026-12-14T08:15:00-03:00",
+  "steps_value": "120\n1.204",
+  "steps_unit": "count\ncount",
+  "steps_source": "Watch\niPhone"
 }
 ```
 
-- `type`: `steps`, `resting_hr`, `hrv` ou `sleep`.
-- Datas **sempre com fuso** (ISO 8601). Sem fuso o servidor rejeita (422).
+- Tipos: `steps`, `resting_hr`, `hrv` e `sleep`.
+- `start`, `end` e `value` precisam ter o mesmo número de linhas. `unit` e `source` podem vir vazios.
+- Datas **sempre com fuso** (formato `yyyy-MM-dd'T'HH:mm:ssXXXXX`). Sem fuso, o servidor responde 422.
 - Números podem vir no formato brasileiro (`72,5`, `8.432`); o servidor converte.
-- Sono: `value` é o nome do estágio como o iPhone mostra (`Na Cama`, `Essencial`, `Profundo`, `REM`, `Acordado`… em PT ou EN).
+- No sono, `value` é o nome do estágio como o iPhone mostra (`Na Cama`, `Essencial`, `Profundo`, `REM`, `Sem Dormir`…, em português ou inglês).
+- O formato antigo, com uma lista `samples` de objetos, continua sendo aceito.
 
 ## Passo a passo
 
 ### 0. Variáveis fixas
-1. **Texto** → cole a URL do serviço terminando em `/ingest`. Renomeie a variável para `URL`.
-2. **Texto** → cole o `INGEST_TOKEN`. Renomeie para `Token`.
-3. **Data** → `Data Atual`; **Ajustar Data** → subtrair **3 dias**. Renomeie para `Desde`. (Janela de 3 dias cobre dias em que o atalho não rodou; reenvio não duplica.)
-4. **Lista** vazia → **Definir Variável** `Amostras`.
+1. **Texto** → URL do serviço terminando em `/ingest`. **Definir Variável** `URL`.
+2. **Texto** → o `INGEST_TOKEN`. **Definir Variável** `Token`.
 
 ### 1. Uma métrica (repita para cada uma)
 
-| Métrica | Tipo no Health | Agrupar por | `type` |
-|---|---|---|---|
-| Passos | Passos | **Dia** (evita contar iPhone + Watch em dobro) | `steps` |
-| FC repouso | Frequência Cardíaca em Repouso | Nenhum | `resting_hr` |
-| VFC | Variabilidade da Frequência Cardíaca | Nenhum | `hrv` |
-| Sono | Análise do Sono | Nenhum | `sleep` |
+| Métrica | Tipo na lista do iPhone | `<tipo>` |
+|---|---|---|
+| Passos | Passos | `steps` |
+| FC em repouso | Frequência Cardíaca em Repouso | `resting_hr` |
+| VFC | Variabilidade da Frequência Cardíaca | `hrv` |
+| Sono | Sono | `sleep` |
 
-Para cada linha:
-1. **Buscar Amostras de Saúde** → Tipo conforme a tabela; filtro `Data de Início` **é após** `Desde`; Agrupar conforme a tabela; sem limite.
-2. **Repetir com Cada** item:
-   1. **Formatar Data** → `Data de Início` do *Item Repetido*, formato **ISO 8601**, *Incluir Hora* ligado. Repita para `Data de Término`.
-   2. **Dicionário** com as chaves (todas Texto):
-      - `type` → valor da tabela
-      - `start` → data de início formatada
-      - `end` → data de término formatada
-      - `value` → *Item Repetido* › **Valor**
-      - `unit` → *Item Repetido* › **Unidade**
-      - `source` → *Item Repetido* › **Origem**
-   3. **Adicionar à Variável** `Amostras`.
-3. **Fim da Repetição**.
+1. **Buscar Amostras de Saúde**:
+   - **Tipo:** escolha na lista do iPhone, conforme a tabela.
+   - **Filtro:** `Data de Início` está nos últimos **3 dias**.
+   - **Ordem:** por Data de Início, mais antigos primeiro.
+   - **Sem limite e sem "Agrupar por".** Agrupar gera horários de fim instáveis, e cada reenvio viraria um registro novo.
+2. Cinco ações **Combinar Texto**, todas com separador **Novas Linhas**, aplicadas às amostras encontradas:
+   1. Data de Início, formatada como data personalizada `yyyy-MM-dd'T'HH:mm:ssXXXXX`.
+   2. Data de Término, no mesmo formato.
+   3. Valor.
+   4. Unidade.
+   5. Origem.
+3. **Obter Conteúdo do URL**:
+   - **URL:** a variável `URL`, método **POST**.
+   - **Cabeçalho:** `Authorization` = `Bearer ` + `Token` (com o espaço).
+   - **Corpo JSON:** campos `<tipo>_start`, `<tipo>_end`, `<tipo>_value`, `<tipo>_unit` e `<tipo>_source`, cada um com o texto combinado correspondente.
+4. **Mostrar Notificação** com o resultado (resposta esperada: `{"ok": true, "samples": …}`).
 
-Dica: monte a métrica de Passos completa, teste, depois **duplique** o bloco e troque tipo/`type`.
+Dica: monte Passos inteiro, teste, depois **duplique** o bloco e troque o tipo e os nomes dos campos.
 
-### 2. Treinos (se disponível)
-O suporte a treinos no app Atalhos varia por versão do iOS. Se **Buscar Amostras de Saúde** oferecer *Treinos*, crie a lista `Treinos` com um dicionário por item: `activity` (Tipo de Treino), `start`, `end`, `energy_kcal` (Energia Ativa), `distance_km` (Distância). Se não oferecer, pule: o servidor aceita `workouts` vazio.
+Atenção: se o atalho for gerado por script, o nome do tipo precisa ser exatamente o que o iPhone reconhece. Um nome desconhecido não dá erro na importação, mas a busca falha com "Nenhuma Amostra Encontrada". Na dúvida, abra a ação no iPhone e escolha o tipo na lista.
 
-### 3. Envio
-1. **Obter Conteúdo do URL** → `URL`
-   - Método **POST**
-   - Cabeçalho `Authorization` = `Bearer ` + `Token` (com espaço)
-   - Corpo **JSON**: campo `samples` tipo **Matriz** = variável `Amostras`; campo `workouts` tipo **Matriz** = `Treinos` (ou vazio)
-2. **Mostrar Notificação** com o resultado (opcional; resposta esperada: `{"ok": true, "samples": …}`).
+### 2. Privacidade
+Na primeira vez que cada tipo de dado é enviado, o iOS pergunta se o atalho pode enviar amostras de saúde para o domínio do serviço. Escolha **Permitir Sempre**. Sem isso, as automações ficam paradas nessa pergunta.
 
-### 4. Automação
+### 3. Automação
 Atalhos › Automação › **Hora do Dia** (ex.: 07:30 e 21:00) › **Executar Imediatamente** › Health Sync.
 
 ## Segurança do token
-- O Atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.
-- Se vazar, gere outro no Railway (variável `INGEST_TOKEN`), espere o redeploy e cole o novo no Atalho.
-- O `INGEST_TOKEN` não abre o `/mcp` (e vice-versa).
+- O atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.
+- Se vazar, gere outro no Railway (variável `INGEST_TOKEN`), espere o redeploy e cole o novo no atalho.
+- O `INGEST_TOKEN` não abre o `/mcp`, e vice-versa.
 
 ## Problemas comuns
 
 | Sintoma | Causa provável |
 |---|---|
 | 401 | Token errado ou falta o `Bearer ` |
-| 422 | Data sem fuso (Formatar Data não está em ISO 8601) ou `type` digitado errado — a resposta lista os primeiros erros |
-| Nada chega de madrugada | iPhone travado: o Health fica inacessível. A próxima execução desbloqueada cobre a janela de 3 dias |
-| Passos dobrados | Faltou **Agrupar por Dia** |
+| 422 | Data sem fuso, ou colunas de uma métrica com número de linhas diferente; a resposta lista os primeiros erros |
+| "Nenhuma Amostra Encontrada" | Tipo não reconhecido pelo iPhone (escolha na lista), permissão de leitura desligada em Ajustes › Saúde › Atalhos, ou nenhum dado no período |
+| Nada chega de madrugada | O iOS pode bloquear o Saúde com o iPhone travado; a próxima execução cobre a janela de 3 dias |
+| Passos acima do app Saúde | Problema conhecido: o servidor ainda soma iPhone e Watch quando os dois contam ao mesmo tempo |
