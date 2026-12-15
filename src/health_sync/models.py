@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     field_validator,
     model_validator,
 )
 
-from health_sync.metrics import METRICS
+from health_sync.metrics import METRICS, MetricKey
 
 _THOUSANDS = re.compile(r"^\d{1,3}([.,]\d{3})+$")
 
@@ -171,6 +173,21 @@ def complete_types(data: dict[str, object]) -> frozenset[str]:
     return frozenset(found)
 
 
+def _goal_number(raw: object) -> object:
+    """Read text as a number and blank text as no goal; the field checks the result."""
+    if not isinstance(raw, str):
+        return raw
+    return parse_number(raw, integer=True) if raw.strip() else None
+
+
+# Strict because the text was already read: a stray `true` is an error, not a goal of 1.
+Goal = Annotated[
+    float | None,
+    Field(gt=0, allow_inf_nan=False, strict=True),
+    BeforeValidator(_goal_number),
+]
+
+
 class IngestPayload(BaseModel):
     """Accepts `samples` (one object per sample) and/or flat columns per type.
 
@@ -185,6 +202,10 @@ class IngestPayload(BaseModel):
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
     complete: frozenset[str] = frozenset()
+    # Daily activity goals, in kcal, minutes and hours. Missing or blank changes nothing.
+    goal_active_energy: Goal = None
+    goal_exercise_min: Goal = None
+    goal_stand_hours: Goal = None
     # Sent once every type went through, so the Shortcut can skip a run too soon after.
     sync_finished: bool = False
 
@@ -202,3 +223,13 @@ class IngestPayload(BaseModel):
             merged["samples"] = [*given, *extra]
         merged["complete"] = complete_types(data)
         return merged
+
+    @property
+    def goals(self) -> dict[MetricKey, float]:
+        """The goals in this upload, by the metric each one is about."""
+        sent: dict[MetricKey, float | None] = {
+            "active_energy": self.goal_active_energy,
+            "exercise_min": self.goal_exercise_min,
+            "stand_hours": self.goal_stand_hours,
+        }
+        return {key: goal for key, goal in sent.items() if goal is not None}

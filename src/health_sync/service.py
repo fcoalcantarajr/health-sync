@@ -5,6 +5,7 @@ Layout in the bucket (one JSON object per metric per local day):
     samples/<type>/<YYYY-MM-DD>.json   {sample_key: sample}
     workouts/<YYYY-MM-DD>.json         {workout_key: workout}
     meta/status.json                   last ingest info, objects with an unknown unit
+    meta/goals.json                    {metric: {local date it took effect: goal}}
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
 without double counting. Sleep and other nightly samples are filed under the night
@@ -275,6 +276,22 @@ def _date_range(start: date, end: date, limit: int | None = MAX_RANGE_DAYS) -> l
     return [start + timedelta(days=i) for i in range(days)]
 
 
+def goal_on(history: dict[str, float], day: date) -> float | None:
+    """The goal in force on `day`: the newest one that had taken effect by then."""
+    started = [since for since in history if since <= day.isoformat()]
+    return history[max(started)] if started else None
+
+
+def with_goal(history: dict[str, float], day: date, goal: float) -> dict[str, float]:
+    """`history` with `goal` in force from `day`; the same history if it already was."""
+    return history if goal_on(history, day) == goal else {**history, day.isoformat(): goal}
+
+
+def goal_out(metric: Metric, goal: float, value: float | None) -> dict[str, Any]:
+    met = None if value is None else value >= goal  # no data is not a miss
+    return {"goal": goal, "value": value, "unit": metric.unit, "met": met}
+
+
 class HealthService:
     def __init__(self, store: Store, tz: ZoneInfo) -> None:
         self._store = store
@@ -380,6 +397,14 @@ class HealthService:
             runs = await self._runs(payload)
             for key in runs:
                 files.setdefault(key, {})
+            if payload.goals:
+                # Saved like the samples: under the lock and the shield, and only if changed.
+                stored = await self._goals()
+                today = self.today()
+                files["meta/goals.json"] = {
+                    key: with_goal(stored.get(key, {}), today, goal)
+                    for key, goal in payload.goals.items()
+                }
             # Shielded so that cancelling the request (a client hanging up) does not
             # release the lock while upserts are still writing.
             writes = asyncio.ensure_future(
@@ -437,6 +462,10 @@ class HealthService:
         )
 
     # ---- read side --------------------------------------------------------
+
+    async def _goals(self) -> dict[MetricKey, dict[str, float]]:
+        """Each metric's goals by the local date they took effect."""
+        return await self._get("meta/goals.json") or {}
 
     async def _samples(self, kind: str, day: date) -> list[Sample]:
         raw = await self._get(f"samples/{kind}/{day.isoformat()}.json") or {}
@@ -502,6 +531,11 @@ class HealthService:
             found = metrics.get(key)
             return None if found is None else found["value"]
 
+        goals = {
+            key: goal_out(METRICS[key], goal, value(key))
+            for key, history in (await self._goals()).items()
+            if (goal := goal_on(history, day)) is not None
+        }
         return {
             "date": day.isoformat(),
             "steps": value("steps"),
@@ -510,6 +544,7 @@ class HealthService:
             "sleep": summarize_sleep(nights.get(day, []), self._tz),
             "workouts": [self._workout_out(w) for w in await self._workouts(day)],
             "metrics": metrics,
+            **({"goals": goals} if goals else {}),
         }
 
     async def sleep(self, start: date, end: date) -> list[dict[str, Any]]:

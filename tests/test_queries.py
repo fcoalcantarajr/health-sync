@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta
 from typing import Any
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -236,6 +237,120 @@ async def test_nightly_readings_belong_to_the_night_they_end(service: HealthServ
     monday = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
     assert monday["wrist_temp"] == {"value": 35.2, "unit": "°C"}
     assert "wrist_temp" not in (await service.daily_summary(date(2026, 12, 13)))["metrics"]
+
+
+# ---- activity goals -------------------------------------------------------------
+
+GOALS = "meta/goals.json"
+
+
+class LoggedStore(MemoryStore):
+    """Memory store that remembers which objects were read and written."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reads: list[str] = []
+        self.writes: list[str] = []
+
+    async def get_json(self, key: str) -> Any | None:
+        self.reads.append(key)
+        return await super().get_json(key)
+
+    async def put_json(self, key: str, value: Any) -> None:
+        self.writes.append(key)
+        await super().put_json(key, value)
+
+
+async def send_goals(service: HealthService, day: date, **goals: object) -> None:
+    """Upload goals as if today were `day`, the day they take effect."""
+    with patch.object(service, "today", return_value=day):
+        await upload(service, **{f"goal_{key}": goal for key, goal in goals.items()})
+
+
+def morning(day: date) -> datetime:
+    return datetime.fromisoformat(f"{day}T08:00:00-03:00")
+
+
+async def test_goals_met_missed_and_without_data(service: HealthService) -> None:
+    today = service.today()
+    await send_goals(service, today, active_energy="500", exercise_min="30", stand_hours="12")
+    await upload(
+        service,
+        sample("active_energy", morning(today), 200),
+        sample("active_energy", morning(today) + timedelta(hours=1), 300),
+        sample("exercise_min", morning(today), 29),
+    )
+    assert (await service.daily_summary(today))["goals"] == {
+        "active_energy": {"goal": 500.0, "value": 500.0, "unit": "kcal", "met": True},
+        "exercise_min": {"goal": 30.0, "value": 29.0, "unit": "min", "met": False},
+        "stand_hours": {"goal": 12.0, "value": None, "unit": "hours", "met": None},
+    }
+    # An hour on record in which the person did not stand is data: zero, and a miss.
+    await upload(service, sample("stand_hours", morning(today), "Idle", 60))
+    stand = (await service.daily_summary(today))["goals"]["stand_hours"]
+    assert (stand["value"], stand["met"]) == (0.0, False)
+
+
+async def test_a_changed_goal_leaves_earlier_days_alone(service: HealthService) -> None:
+    today = service.today()
+    days = [today - timedelta(days=back) for back in range(5)]
+    await upload(service, *[sample("active_energy", morning(day), 450) for day in days])
+    await send_goals(service, days[3], active_energy=400)
+    await send_goals(service, today, active_energy=500)
+
+    seen = [(await service.daily_summary(day)).get("goals") for day in days]
+    assert seen[4] is None  # the day before the first goal has data, but no goal to judge it
+    assert [(x["active_energy"]["goal"], x["active_energy"]["met"]) for x in seen[:4]] == [
+        (500.0, False),
+        (400.0, True),
+        (400.0, True),
+        (400.0, True),
+    ]
+
+
+async def test_goals_are_written_only_when_they_change() -> None:
+    store = LoggedStore()
+    service = HealthService(store, TZ)
+    today = service.today()
+    yesterday = today - timedelta(days=1)
+    await send_goals(service, yesterday, active_energy="1.200", stand_hours="12")
+    await send_goals(service, yesterday, active_energy="1.200", stand_hours="12")
+    await send_goals(service, today, active_energy=1200, exercise_min="", stand_hours=None)
+    await upload(service, sample("steps", morning(today), 100))
+    assert store.writes.count(GOALS) == 1
+
+    # Twice on one day: the last counts, and a goal that was not sent stays as it was.
+    await send_goals(service, today, active_energy=600)
+    await send_goals(service, today, active_energy=650)
+    assert await store.get_json(GOALS) == {
+        "active_energy": {yesterday.isoformat(): 1200.0, today.isoformat(): 650.0},
+        "stand_hours": {yesterday.isoformat(): 12.0},
+    }
+
+
+@pytest.mark.parametrize("zone", ["Pacific/Kiritimati", "Pacific/Pago_Pago"])
+async def test_goals_take_effect_on_the_local_date(store: MemoryStore, zone: str) -> None:
+    # 25 hours apart, so at any moment at least one of them is not on the UTC date.
+    service = HealthService(store, ZoneInfo(zone))
+    await upload(service, goal_exercise_min="30")
+    today = datetime.now(ZoneInfo(zone)).date()
+    assert await store.get_json(GOALS) == {"exercise_min": {today.isoformat(): 30.0}}
+
+
+async def test_goals_reuse_the_values_of_the_summary() -> None:
+    store = LoggedStore()
+    service = HealthService(store, TZ)
+    today = service.today()
+    await send_goals(service, today, active_energy=500, exercise_min=30, stand_hours=12)
+    store.reads.clear()
+    await service.daily_summary(today)
+    assert GOALS in store.reads
+    assert len(store.reads) == len(set(store.reads))  # nothing is read twice
+
+
+async def test_without_goals_there_is_no_goals_field(service: HealthService) -> None:
+    await upload(service, sample("active_energy", at(14, 8), 500))
+    assert "goals" not in await service.daily_summary(date(2026, 12, 14))
 
 
 # ---- trend, samples, latest ---------------------------------------------------

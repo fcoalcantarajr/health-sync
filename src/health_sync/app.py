@@ -124,7 +124,9 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         """Everything recorded on one day: every metric, last night's sleep and workouts.
 
         Totals such as steps come as one value; readings such as heart rate also carry
-        their minimum, maximum and how many there were.
+        their minimum, maximum and how many there were. `goals` compares the day with the
+        activity goals in force on it: a null `met` means no data, not a miss. Without
+        `goals`, none was known for that day.
 
         Args:
             date: Local date YYYY-MM-DD. Defaults to today.
