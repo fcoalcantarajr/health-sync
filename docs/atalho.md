@@ -16,12 +16,18 @@ Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<ti
 }
 ```
 
-- Tipos: `steps`, `resting_hr`, `hrv` e `sleep`.
+- Tipos: qualquer chave de [`metrics.py`](../src/health_sync/metrics.py). O atalho atual envia `steps`, `resting_hr`, `hrv` e `sleep`.
 - `start`, `end` e `value` precisam ter o mesmo número de linhas. `unit` e `source` podem vir vazios.
 - Datas **sempre com fuso** (formato `yyyy-MM-dd'T'HH:mm:ssXXXXX`). Sem fuso, o servidor responde 422.
 - Números podem vir no formato brasileiro (`72,5`, `8.432`); o servidor converte.
 - No sono, `value` é o nome do estágio como o iPhone mostra (`Na Cama`, `Essencial`, `Profundo`, `REM`, `Sem Dormir`…, em português ou inglês).
 - O formato antigo, com uma lista `samples` de objetos, continua sendo aceito.
+
+Campos opcionais, para um atalho que sincroniza todos os tipos:
+
+- `<tipo>_complete`: `true` quando o envio traz todas as amostras do tipo entre a primeira e a última dele. Toda busca ordenada por data é assim, com ou sem limite. O servidor então apaga o que guardou nesse intervalo e o Saúde não tem mais. Não mande numa carga com "Agrupar por: Dia".
+- `sync_finished`: `true` num último envio, depois que todos os tipos chegaram. É o que `GET /ingest/recent` consulta para dizer se vale a pena sincronizar de novo.
+- Com `POST /ingest?reply=text`, o servidor responde só `accepted`, mais fácil de testar no atalho do que um JSON.
 
 ## Passo a passo
 
@@ -87,6 +93,20 @@ Quando uma busca para com "Houve um problema", a falha é no iPhone, antes do en
 Para sono mais antigo que 90 dias, junte dois filtros de data na mesma busca e faça ela exigir os dois ao mesmo tempo: "está nos últimos 150 dias" e "não está nos últimos 90 dias", e assim por diante, 60 dias por vez. Esse caminho ainda não foi testado.
 
 Limites: cada `POST` aceita até 5 MB e cada consulta MCP cobre até 366 dias.
+
+## Armadilhas ao gerar o atalho por script
+
+Um atalho gerado com `plistlib` é importado mesmo quando está errado. Estes erros já aconteceram:
+
+- **Nome do tipo:** o plist guarda o nome em inglês do app Saúde (`Active Energy`, `Walking + Running Distance`, `Cardio Fitness`), mesmo com o iPhone em português. Está confirmado para os quatro tipos do atalho atual; os outros nomes ainda não passaram por um envio real. A lista está no Mac, em `/System/Library/Frameworks/HealthKit.framework/Versions/A/Resources/`, nos arquivos `Localizable-*.loctable`.
+- **Sem data, sete dias:** uma busca sem filtro de data procura só nos últimos 7 dias. Escreva sempre o período.
+- **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. O aviso é o mesmo para nome errado, falta de permissão e falta de amostra no período. Uma saída, ainda não testada: em vez dos últimos dias, buscar as N amostras mais recentes num período de anos, com `<tipo>_complete`.
+- **"Se" com a entrada do atalho vazia:** dá "Escolha um valor para cada parâmetro nesta ação". Passe a entrada por uma ação **Texto** antes de testar.
+- **"Tem qualquer valor" num texto vazio é verdadeiro.** Para saber se há conteúdo, teste com "contém". Já uma variável que nunca recebeu nada conta como vazia.
+- **Atalho que roda outro:** no Mac, a execução ficou parada esperando uma confirmação que aparece fora do app Atalhos. Numa automação isso pode travar tudo, então prefira um atalho só.
+- **Assinar às vezes falha na primeira tentativa.** Repita o `shortcuts sign`.
+
+Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "Nome"`. As ações do Saúde não funcionam no Mac, e a pergunta de acesso à rede aparece fora do app Atalhos.
 
 ## Segurança do token
 - O atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.

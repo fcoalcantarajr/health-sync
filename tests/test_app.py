@@ -45,7 +45,32 @@ def test_ingest_auth_and_validation(client: TestClient) -> None:
     assert bad.status_code == 422
     ok = client.post("/ingest", json=PAYLOAD, headers=_auth(INGEST))
     assert ok.status_code == 200
-    assert ok.json() == {"ok": True, "samples": 1, "workouts": 0, "objects_written": 1}
+    assert ok.json() == {
+        "ok": True,
+        "samples": 1,
+        "workouts": 0,
+        "objects_written": 1,
+        "stale_removed": 0,
+    }
+
+
+def test_shortcut_skips_a_run_right_after_a_full_sync(client: TestClient) -> None:
+    def recent(**params: str) -> tuple[int, str]:
+        resp = client.get("/ingest/recent", params=params, headers=_auth(INGEST))
+        return resp.status_code, resp.text
+
+    assert client.get("/ingest/recent").status_code == 401
+    assert recent() == (200, "due")
+    one_type = client.post("/ingest?reply=text", json=PAYLOAD, headers=_auth(INGEST))
+    assert one_type.text == "accepted"
+    assert recent() == (200, "due")  # one type is not a full sync
+    client.post("/ingest", json={"sync_finished": "true"}, headers=_auth(INGEST))
+    assert recent() == (200, "recent")
+    assert recent(minutes="0") == (200, "due")
+    assert recent(minutes="x")[0] == 422
+    assert client.post("/ingest?reply=text", json={"samples": 1}, headers=_auth(INGEST)).text != (
+        "accepted"
+    )
 
 
 def test_ingest_rejects_huge_body(client: TestClient) -> None:
@@ -97,9 +122,13 @@ def test_mcp_tools(client: TestClient) -> None:
     assert names == {
         "get_health_overview",
         "get_daily_summary",
+        "get_weekly_summary",
         "get_sleep",
         "get_workouts",
+        "get_workout_heart_rate",
         "get_trend",
+        "get_samples",
+        "get_latest",
     }
 
     called = client.post(
@@ -111,6 +140,22 @@ def test_mcp_tools(client: TestClient) -> None:
     )
     result = called.json()["result"]
     assert result["structuredContent"]["resting_hr_bpm"] == 58
+
+    latest = client.post(
+        url,
+        content=rpc("tools/call", {"name": "get_latest", "arguments": {"metric": "resting_hr"}}),
+        headers=headers,
+    ).json()["result"]
+    assert json.loads(latest["content"][0]["text"])["value"] == 58
+    wrong = client.post(
+        url,
+        content=rpc(
+            "tools/call",
+            {"name": "get_samples", "arguments": {"metric": "x", "start_date": "2026-12-14"}},
+        ),
+        headers=headers,
+    ).json()["result"]
+    assert wrong["isError"] is True
 
 
 def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -154,6 +199,9 @@ async def _s3_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
     await store.put_json("a/2.json", {"v": 2})
     assert await store.get_json("a/1.json") == {"v": 1}
     assert await store.list_keys("a/") == ["a/1.json", "a/2.json"]
+    await store.delete("a/1.json")
+    await store.delete("a/missing.json")  # deleting nothing is fine
+    assert await store.list_keys("a/") == ["a/2.json"]
 
 
 def _auth(token: str) -> dict[str, str]:

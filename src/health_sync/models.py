@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
-SampleType = Literal["steps", "resting_hr", "hrv", "sleep"]
-NUMERIC_TYPES: frozenset[str] = frozenset({"steps", "resting_hr", "hrv"})
+from health_sync.metrics import METRICS
 
 _THOUSANDS = re.compile(r"^\d{1,3}([.,]\d{3})+$")
 
@@ -46,7 +50,7 @@ def parse_number(raw: float | int | str, *, integer: bool = False) -> float:
 class Sample(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
-    type: SampleType
+    type: str
     start: datetime
     end: datetime
     value: float | str
@@ -59,11 +63,17 @@ class Sample(BaseModel):
             raise ValueError("start and end must carry a UTC offset")
         if self.end < self.start:
             raise ValueError("end is before start")
-        if self.type in NUMERIC_TYPES:
-            number = parse_number(self.value, integer=self.type == "steps")
+        metric = METRICS.get(self.type)
+        if metric is None:
+            raise ValueError(f"unknown sample type: {self.type}")
+        if metric.numeric:
+            number = parse_number(self.value, integer=metric.integer)
             object.__setattr__(self, "value", number)
         else:
-            object.__setattr__(self, "value", str(self.value).strip())
+            # A category sent as a number arrives as 3.0; its code is "3".
+            value = self.value
+            text = f"{value:g}" if isinstance(value, float) else str(value).strip()
+            object.__setattr__(self, "value", text)
         return self
 
     def key(self) -> str:
@@ -104,7 +114,6 @@ class Workout(BaseModel):
 
 
 COLUMN_FIELDS = ("start", "end", "value", "unit", "source")
-SAMPLE_TYPES: tuple[str, ...] = ("steps", "resting_hr", "hrv", "sleep")
 
 
 def _column(raw: object) -> list[str]:
@@ -125,7 +134,7 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     samples). Row i of every column of a type is one sample.
     """
     samples: list[dict[str, object]] = []
-    for kind in SAMPLE_TYPES:
+    for kind in METRICS:
         cols = {f: _column(data.get(f"{kind}_{f}")) for f in COLUMN_FIELDS}
         rows = len(cols["start"])
         if rows == 0:
@@ -150,22 +159,46 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     return samples
 
 
+def complete_types(data: dict[str, object]) -> frozenset[str]:
+    """Types sent with `<type>_complete` set to true."""
+    found = set()
+    for kind in METRICS:
+        raw = str(data.get(f"{kind}_complete") or "").strip().lower()
+        if raw not in ("", "true", "false"):
+            raise ValueError(f"{kind}_complete must be true or false")
+        if raw == "true":
+            found.add(kind)
+    return frozenset(found)
+
+
 class IngestPayload(BaseModel):
-    """Accepts `samples` (one object per sample) and/or flat columns per type."""
+    """Accepts `samples` (one object per sample) and/or flat columns per type.
+
+    `<type>_complete` says the samples of that type are an unbroken run, as any search
+    sorted by start date gives: every sample the iPhone has between the first and the last
+    one sent is in the upload. Stored ones in between that are not were replaced or
+    deleted in Health. A load grouped by day is not such a run and must not send it.
+    """
 
     model_config = ConfigDict(extra="ignore")
 
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
+    complete: frozenset[str] = frozenset()
+    # Sent once every type went through, so the Shortcut can skip a run too soon after.
+    sync_finished: bool = False
 
     @model_validator(mode="before")
     @classmethod
     def _merge_columns(cls, data: object) -> object:
         if not isinstance(data, dict):
             return data
-        extra = columns_to_samples(data)
-        if not extra:
-            return data
         merged = dict(data)
-        merged["samples"] = list(data.get("samples") or []) + extra
+        extra = columns_to_samples(data)
+        if extra:
+            given = data.get("samples") or []
+            if not isinstance(given, list):
+                raise ValueError("samples must be a list")
+            merged["samples"] = [*given, *extra]
+        merged["complete"] = complete_types(data)
         return merged

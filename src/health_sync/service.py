@@ -7,28 +7,59 @@ Layout in the bucket (one JSON object per metric per local day):
     meta/status.json                   last ingest info
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
-without double counting. Sleep samples are filed under the night they ended (a
-sample ending at 18:00 or later belongs to the next day's night); reads regroup
-them into sessions so a session crossing 18:00 counts whole in the later night,
-as the Health app does.
+without double counting. Sleep and other nightly samples are filed under the night
+they ended (a sample ending at 18:00 or later belongs to the next day's night);
+reads regroup sleep into sessions so a session crossing 18:00 counts whole in the
+later night, as the Health app does.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import defaultdict
+import math
+from collections import Counter, defaultdict
 from collections.abc import Awaitable, Iterable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from statistics import mean
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
+from health_sync.metrics import METRICS, Metric, MetricKey
 from health_sync.models import IngestPayload, Sample, Workout
 from health_sync.store import IO_CONCURRENCY, Store
 
 MAX_RANGE_DAYS = 366
+MAX_SAMPLE_DAYS = 31
+MAX_SAMPLES = 5000
+MAX_WEEKS = 12
+MAX_HR_POINTS = 120
 SESSION_GAP = timedelta(hours=1)
-TrendMetric = Literal["steps", "resting_hr", "hrv", "sleep"]
+TrendStat = Literal["value", "min", "max"]
+
+# What the weekly summary covers: the daily picture, not the gait details.
+WEEKLY_METRICS: tuple[MetricKey, ...] = (
+    "steps",
+    "distance",
+    "flights",
+    "active_energy",
+    "basal_energy",
+    "exercise_min",
+    "stand_min",
+    "stand_hours",
+    "daylight_min",
+    "mindful_min",
+    "heart_rate",
+    "resting_hr",
+    "walking_hr",
+    "hrv",
+    "respiratory_rate",
+    "oxygen",
+    "wrist_temp",
+    "breathing_disturbances",
+    "weight",
+    "vo2max",
+)
 
 _SLEEP_ALIASES: dict[str, str] = {
     "0": "in_bed",
@@ -55,6 +86,7 @@ _SLEEP_ALIASES: dict[str, str] = {
     "nao especificado": "asleep",
 }
 _STAGES = ("core", "deep", "rem")
+_STOOD = frozenset({"stood", "em pé", "0"})
 
 
 def sleep_stage(value: str) -> str:
@@ -136,20 +168,61 @@ def summarize_sleep(samples: Iterable[Sample], tz: ZoneInfo) -> dict[str, Any] |
     }
 
 
-async def _gather[T](calls: Iterable[Awaitable[T]], limit: int = IO_CONCURRENCY) -> list[T]:
-    """Await all calls, at most `limit` at a time, keeping their order.
+@dataclass(frozen=True)
+class DayStats:
+    """One metric on one day. Readings also carry their lowest and highest value."""
 
-    A year of history is hundreds of bucket objects; one at a time that takes minutes.
+    value: float
+    low: float | None = None
+    high: float | None = None
+    samples: int = 0
+
+
+def _round(value: float, integer: bool = False) -> float:
+    if integer:
+        return float(round(value))
+    return round(value, 2 if abs(value) < 10 else 1)
+
+
+def stood(value: str) -> bool:
+    return value.strip().lower() in _STOOD
+
+
+def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
+    """The samples of one day (or night) as one number, by the metric's rule."""
+    items = latest_versions(samples) if metric.versioned else list(samples)
+    if not items:
+        return None
+    if metric.kind == "minutes":
+        return DayStats(_union_minutes((x.start, x.end) for x in items), samples=len(items))
+    if metric.kind == "count":
+        return DayStats(float(len(items)), samples=len(items))
+    if metric.kind == "stand":
+        # By clock hour: two devices may record the same hour with different starts.
+        hours = {
+            x.start.replace(minute=0, second=0, microsecond=0) for x in items if stood(str(x.value))
+        }
+        return DayStats(float(len(hours)), samples=len(items))
+    values = [metric.convert(float(x.value), x.unit) for x in items]
+    if metric.kind == "sum":
+        return DayStats(_round(sum(values), metric.integer), samples=len(values))
+    return DayStats(_round(mean(values)), _round(min(values)), _round(max(values)), len(values))
+
+
+def stats_out(metric: Metric, stats: DayStats) -> dict[str, Any]:
+    out: dict[str, Any] = {"value": stats.value, "unit": metric.unit}
+    if stats.low is not None and stats.samples > 1:
+        out |= {"min": stats.low, "max": stats.high, "readings": stats.samples}
+    return out
+
+
+async def _gather[T](calls: Iterable[Awaitable[T]]) -> list[T]:
+    """Await all calls and keep their order.
+
     Every call runs to the end even when another fails, and only then is the first
     error raised, so no write is still in flight when the caller moves on.
     """
-    gate = asyncio.Semaphore(limit)
-
-    async def run(call: Awaitable[T]) -> T:
-        async with gate:
-            return await call
-
-    results = await asyncio.gather(*(run(c) for c in calls), return_exceptions=True)
+    results = await asyncio.gather(*calls, return_exceptions=True)
     out: list[T] = []
     for result in results:
         if isinstance(result, BaseException):
@@ -172,6 +245,7 @@ class HealthService:
         self._store = store
         self._tz = tz
         self._lock = asyncio.Lock()
+        self._gate = asyncio.Semaphore(IO_CONCURRENCY)
 
     def today(self) -> date:
         return datetime.now(self._tz).date()
@@ -179,66 +253,163 @@ class HealthService:
     def parse_date(self, value: str | None) -> date:
         return self.today() if not value else date.fromisoformat(value)
 
+    # ---- bucket access: every call takes the gate, so reads can fan out freely ---
+
+    async def _get(self, key: str) -> Any | None:
+        async with self._gate:
+            return await self._store.get_json(key)
+
+    async def _list(self, prefix: str) -> list[str]:
+        async with self._gate:
+            return await self._store.list_keys(prefix)
+
     # ---- write side -------------------------------------------------------
 
-    def _sample_day(self, sample: Sample) -> date:
-        if sample.type == "sleep":
-            return night_of(sample.end, self._tz)
-        return sample.start.astimezone(self._tz).date()
+    def _day_of(self, kind: str, start: datetime, end: datetime) -> date:
+        if METRICS[kind].nightly:
+            return night_of(end, self._tz)
+        return start.astimezone(self._tz).date()
 
-    async def _upsert(self, key: str, items: dict[str, dict[str, Any]]) -> None:
-        current = await self._store.get_json(key) or {}
-        current.update(items)
-        await self._store.put_json(key, current)
+    async def _save(
+        self,
+        key: str,
+        items: dict[str, dict[str, Any]],
+        run: tuple[datetime, datetime] | None,
+    ) -> tuple[int, int]:
+        """Upsert `items` into one object; return (objects written, stale items removed).
+
+        With `run`, the first and last start of an unbroken upload, stored items that start
+        strictly between them and are not in `items` go away: the iPhone replaced or
+        deleted them. The ends stay, since a search may stop among equal starts.
+        """
+        current: dict[str, dict[str, Any]] = await self._get(key) or {}
+        kept = current
+        if run is not None:
+            first, last = run
+            kept = {
+                k: v
+                for k, v in current.items()
+                if k in items or not first < datetime.fromisoformat(v["start"]) < last
+            }
+        merged = {**kept, **items}
+        if merged == current:
+            return 0, 0
+        async with self._gate:
+            if merged:
+                await self._store.put_json(key, merged)
+            else:
+                await self._store.delete(key)
+        return 1, len(current) - len(kept)
+
+    async def _runs(self, payload: IngestPayload) -> dict[str, tuple[datetime, datetime]]:
+        """Each object an unbroken upload covers, with the run's first and last start."""
+        runs: dict[str, tuple[datetime, datetime]] = {}
+        for kind in payload.complete:
+            sent = [x for x in payload.samples if x.type == kind]
+            if not sent:
+                continue
+            first, last = min(x.start for x in sent), max(x.start for x in sent)
+            # Samples are filed by start, or by the night they end for nightly types. A
+            # stored one that starts inside the run may then sit up to one night later.
+            nightly = timedelta(days=1 if METRICS[kind].nightly else 0)
+            days = _date_range(
+                self._day_of(kind, first, first),
+                self._day_of(kind, last, last) + nightly,
+                limit=None,
+            )
+            prefix = f"samples/{kind}/"
+            on_file = set(_days_on_file(await self._list(prefix)))
+            for day in days:
+                if day in on_file:
+                    runs[f"{prefix}{day}.json"] = (first, last)
+        return runs
 
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
-        grouped: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        now = datetime.now(self._tz)
+        files: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         for sample in payload.samples:
-            day = self._sample_day(sample).isoformat()
-            grouped[f"samples/{sample.type}/{day}.json"][sample.key()] = sample.model_dump(
+            day = self._day_of(sample.type, sample.start, sample.end)
+            files[f"samples/{sample.type}/{day}.json"][sample.key()] = sample.model_dump(
                 mode="json"
             )
         for workout in payload.workouts:
-            day = workout.start.astimezone(self._tz).date().isoformat()
-            grouped[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
+            day = workout.start.astimezone(self._tz).date()
+            files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
 
         async with self._lock:
+            runs = await self._runs(payload)
+            for key in runs:
+                files.setdefault(key, {})
             # Shielded so that cancelling the request (a client hanging up) does not
             # release the lock while upserts are still writing.
             writes = asyncio.ensure_future(
-                _gather(self._upsert(key, items) for key, items in grouped.items())
+                _gather(self._save(key, items, runs.get(key)) for key, items in files.items())
             )
             try:
-                await asyncio.shield(writes)
+                results = await asyncio.shield(writes)
             except asyncio.CancelledError:
                 await asyncio.wait([writes])
                 if not writes.cancelled():
                     writes.exception()  # retrieved: the cancellation is what propagates
                 raise
-            await self._store.put_json(
-                "meta/status.json",
-                {
-                    "last_ingest_at": datetime.now(self._tz).isoformat(),
-                    "last_ingest_samples": len(payload.samples),
-                    "last_ingest_workouts": len(payload.workouts),
-                },
-            )
+            removed = sum(r for _, r in results)
+            await self._save_status(payload, now, removed)
         return {
             "samples": len(payload.samples),
             "workouts": len(payload.workouts),
-            "objects_written": len(grouped),
+            "objects_written": sum(w for w, _ in results),
+            "stale_removed": removed,
         }
+
+    async def _save_status(self, payload: IngestPayload, now: datetime, removed: int) -> None:
+        counts = Counter(sample.type for sample in payload.samples)
+        if payload.workouts:
+            counts["workouts"] = len(payload.workouts)
+        at = now.isoformat()
+        status = await self._get("meta/status.json") or {}
+        if counts:
+            status |= {
+                "last_ingest_at": at,
+                "last_ingest_samples": len(payload.samples),
+                "last_ingest_workouts": len(payload.workouts),
+                "last_ingest_removed": removed,
+                "by_type": (status.get("by_type") or {})
+                | {kind: {"at": at, "samples": n} for kind, n in counts.items()},
+            }
+        if payload.sync_finished:
+            status["last_full_sync_at"] = at
+        async with self._gate:
+            await self._store.put_json("meta/status.json", status)
+
+    async def minutes_since_full_sync(self) -> float | None:
+        status = await self._get("meta/status.json") or {}
+        last = status.get("last_full_sync_at")
+        if last is None:
+            return None
+        return round(
+            (datetime.now(self._tz) - datetime.fromisoformat(last)).total_seconds() / 60, 1
+        )
 
     # ---- read side --------------------------------------------------------
 
     async def _samples(self, kind: str, day: date) -> list[Sample]:
-        raw = await self._store.get_json(f"samples/{kind}/{day.isoformat()}.json") or {}
+        raw = await self._get(f"samples/{kind}/{day.isoformat()}.json") or {}
         return [Sample.model_validate(item) for item in raw.values()]
 
     async def _workouts(self, day: date) -> list[Workout]:
-        raw = await self._store.get_json(f"workouts/{day.isoformat()}.json") or {}
+        raw = await self._get(f"workouts/{day.isoformat()}.json") or {}
         items = [Workout.model_validate(item) for item in raw.values()]
         return sorted(items, key=lambda w: w.start)
+
+    async def _stats(self, metric: Metric, day: date) -> DayStats | None:
+        return day_stats(metric, await self._samples(metric.key, day))
+
+    async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
+        """The stats of each day in `span` that has data, reading only days on file."""
+        on_file = set(_days_on_file(await self._list(f"samples/{metric.key}/")))
+        days = [day for day in span if day in on_file]
+        stats = await _gather(self._stats(metric, day) for day in days)
+        return {day: x for day, x in zip(days, stats, strict=True) if x is not None}
 
     async def _sleep_by_night(self, first: date, last: date) -> dict[date, list[Sample]]:
         """Sleep samples per night from `first` to `last`, whole sessions in the night they ended.
@@ -259,22 +430,14 @@ class HealthService:
                 nights[night].extend(session)
         return nights
 
-    async def _metric(self, metric: str, day: date) -> float | None:
-        samples = await self._samples(metric, day)
-        if metric == "resting_hr":
-            samples = latest_versions(samples)
-        values = [float(s.value) for s in samples]
-        if not values:
-            return None
-        if metric == "steps":
-            return float(round(sum(values)))
-        return round(mean(values), 1)
+    def _local(self, moment: datetime) -> str:
+        return moment.astimezone(self._tz).isoformat()
 
     def _workout_out(self, w: Workout) -> dict[str, Any]:
         return {
             "activity": w.activity,
-            "start": w.start.astimezone(self._tz).isoformat(),
-            "end": w.end.astimezone(self._tz).isoformat(),
+            "start": self._local(w.start),
+            "end": self._local(w.end),
             "duration_min": w.duration_min,
             "energy_kcal": w.energy_kcal,
             "distance_km": w.distance_km,
@@ -282,15 +445,25 @@ class HealthService:
         }
 
     async def daily_summary(self, day: date) -> dict[str, Any]:
+        numbers = [m for m in METRICS.values() if m.kind != "sleep"]
+        stats = await _gather(self._stats(m, day) for m in numbers)
+        metrics = {
+            m.key: stats_out(m, x) for m, x in zip(numbers, stats, strict=True) if x is not None
+        }
         nights = await self._sleep_by_night(day, day)
-        sleep = summarize_sleep(nights.get(day, []), self._tz)
+
+        def value(key: MetricKey) -> float | None:
+            found = metrics.get(key)
+            return None if found is None else found["value"]
+
         return {
             "date": day.isoformat(),
-            "steps": await self._metric("steps", day),
-            "resting_hr_bpm": await self._metric("resting_hr", day),
-            "hrv_sdnn_ms": await self._metric("hrv", day),
-            "sleep": sleep,
+            "steps": value("steps"),
+            "resting_hr_bpm": value("resting_hr"),
+            "hrv_sdnn_ms": value("hrv"),
+            "sleep": summarize_sleep(nights.get(day, []), self._tz),
             "workouts": [self._workout_out(w) for w in await self._workouts(day)],
+            "metrics": metrics,
         }
 
     async def sleep(self, start: date, end: date) -> list[dict[str, Any]]:
@@ -303,55 +476,246 @@ class HealthService:
                 nights.append({"night_ending": day.isoformat(), **summary})
         return nights
 
-    async def workouts(self, start: date, end: date) -> list[dict[str, Any]]:
-        per_day = await _gather(self._workouts(day) for day in _date_range(start, end))
-        return [self._workout_out(w) for day in per_day for w in day]
+    async def _workouts_between(self, days: list[date]) -> list[Workout]:
+        return [w for found in await _gather(self._workouts(day) for day in days) for w in found]
 
-    async def trend(self, metric: TrendMetric, end: date, days: int) -> dict[str, Any]:
+    async def workouts(self, start: date, end: date) -> list[dict[str, Any]]:
+        return [self._workout_out(w) for w in await self._workouts_between(_date_range(start, end))]
+
+    async def workout_heart_rate(self, start: date, end: date) -> list[dict[str, Any]]:
+        workouts = await self._workouts_between(_date_range(start, end, limit=MAX_SAMPLE_DAYS))
+        return await _gather(self._workout_heart_rate(w) for w in workouts)
+
+    async def _workout_heart_rate(self, w: Workout) -> dict[str, Any]:
+        days = _date_range(
+            w.start.astimezone(self._tz).date(), w.end.astimezone(self._tz).date(), limit=None
+        )
+        per_day = await _gather(self._samples("heart_rate", day) for day in days)
+        readings = sorted(
+            (x for day in per_day for x in day if w.start <= x.start <= w.end),
+            key=lambda x: x.start,
+        )
+        metric = METRICS["heart_rate"]
+        stats = day_stats(metric, readings)
+        out = {**self._workout_out(w), "heart_rate": None}
+        if stats is None:
+            return out
+        minutes = (w.end - w.start).total_seconds() / 60
+        step = max(1, math.ceil(minutes / MAX_HR_POINTS))  # minutes per point
+        points: dict[int, list[float]] = defaultdict(list)
+        for x in readings:
+            minute = int((x.start - w.start).total_seconds() // 60)
+            points[minute // step * step].append(metric.convert(float(x.value), x.unit))
+        out["heart_rate"] = {
+            "average": stats.value,
+            "min": stats.low,
+            "max": stats.high,
+            "readings": stats.samples,
+            "minutes_per_point": step,
+            "series": [{"minute": m, "bpm": _round(mean(v))} for m, v in sorted(points.items())],
+        }
+        return out
+
+    async def trend(
+        self, key: MetricKey, end: date, days: int, stat: TrendStat = "value"
+    ) -> dict[str, Any]:
         if days < 1:
             raise ValueError("days must be at least 1")
-        series: list[dict[str, Any]] = []
-        values: list[float] = []
+        metric = METRICS[key]
+        if stat != "value" and metric.kind != "mean":
+            raise ValueError(f"{key} has no daily {stat}: use stat 'value'")
         span = _date_range(end - timedelta(days=days - 1), end)
-        daily: list[float | None]
-        if metric == "sleep":
+        unit = metric.unit
+        values: dict[date, float] = {}
+        if metric.kind == "sleep":
+            unit = "hours asleep"
             nights = await self._sleep_by_night(span[0], span[-1])
-            summaries = [summarize_sleep(nights.get(day, []), self._tz) for day in span]
-            daily = [None if x is None else round(x["asleep_min"] / 60, 2) for x in summaries]
+            for day in span:
+                summary = summarize_sleep(nights.get(day, []), self._tz)
+                if summary is not None:
+                    values[day] = round(summary["asleep_min"] / 60, 2)
         else:
-            daily = await _gather(self._metric(metric, day) for day in span)
-        for day, value in zip(span, daily, strict=True):
-            if value is not None:
-                series.append({"date": day.isoformat(), "value": value})
-                values.append(value)
-        unit = {"steps": "count", "resting_hr": "bpm", "hrv": "ms", "sleep": "hours asleep"}
+            pick = {"value": "value", "min": "low", "max": "high"}[stat]
+            values = {d: getattr(x, pick) for d, x in (await self._series(metric, span)).items()}
+        numbers = list(values.values())
         return {
-            "metric": metric,
-            "unit": unit[metric],
+            "metric": key,
+            "label": metric.label,
+            "stat": stat,
+            "unit": unit,
             "days_requested": days,
-            "days_with_data": len(values),
-            "average": round(mean(values), 1) if values else None,
-            "min": min(values) if values else None,
-            "max": max(values) if values else None,
-            "series": series,
+            "days_with_data": len(numbers),
+            "average": _round(mean(numbers)) if numbers else None,
+            "min": min(numbers) if numbers else None,
+            "max": max(numbers) if numbers else None,
+            "series": [{"date": d.isoformat(), "value": v} for d, v in sorted(values.items())],
+        }
+
+    async def samples(
+        self, key: MetricKey, start: date, end: date, limit: int = 1000
+    ) -> dict[str, Any]:
+        if not 1 <= limit <= MAX_SAMPLES:
+            raise ValueError(f"limit must be 1 to {MAX_SAMPLES}")
+        metric = METRICS[key]
+        days = _date_range(start, end, limit=MAX_SAMPLE_DAYS)
+        if metric.kind == "sleep":
+            nights = await self._sleep_by_night(start, end)
+            found = [x for day in days for x in nights.get(day, [])]
+        else:
+            per_day = await _gather(self._samples(key, day) for day in days)
+            found = [
+                x for day in per_day for x in (latest_versions(day) if metric.versioned else day)
+            ]
+        found.sort(key=lambda x: (x.start, x.end))
+        return {
+            "metric": key,
+            "label": metric.label,
+            "unit": metric.unit,
+            "total": len(found),
+            "truncated": len(found) > limit,
+            "samples": [self._sample_out(metric, x) for x in found[:limit]],
+        }
+
+    def _sample_out(self, metric: Metric, sample: Sample) -> dict[str, Any]:
+        value: float | str
+        if metric.numeric:
+            value = round(metric.convert(float(sample.value), sample.unit), 3)
+        elif metric.kind == "sleep":
+            value = sleep_stage(str(sample.value))
+        else:
+            value = str(sample.value)
+        return {
+            "start": self._local(sample.start),
+            "end": self._local(sample.end),
+            "value": value,
+            "source": sample.source,
+        }
+
+    async def latest(self, key: MetricKey | None = None) -> list[dict[str, Any]]:
+        metrics = [METRICS[key]] if key else list(METRICS.values())
+        return [x for x in await _gather(self._latest(m) for m in metrics) if x is not None]
+
+    async def _latest(self, metric: Metric) -> dict[str, Any] | None:
+        days = _days_on_file(await self._list(f"samples/{metric.key}/"))
+        if not days:
+            return None
+        day = max(days)
+        head = {"metric": metric.key, "label": metric.label, "day": day.isoformat()}
+        if metric.kind == "sleep":
+            summary = summarize_sleep((await self._sleep_by_night(day, day)).get(day, []), self._tz)
+            return None if summary is None else {**head, **summary}
+        samples = await self._samples(metric.key, day)
+        stats = day_stats(metric, samples)
+        if stats is None:
+            return None
+        newest = max(samples, key=lambda x: x.end)
+        if metric.kind == "mean":
+            value = metric.convert(float(newest.value), newest.unit)
+            return {
+                **head,
+                "value": round(value, 2),
+                "unit": metric.unit,
+                "at": self._local(newest.end),
+            }
+        return {
+            **head,
+            "day_total": stats.value,
+            "unit": metric.unit,
+            "last_sample_at": self._local(newest.end),
+        }
+
+    async def weekly_summary(self, end: date, weeks: int = 1) -> list[dict[str, Any]]:
+        if not 1 <= weeks <= MAX_WEEKS:
+            raise ValueError(f"weeks must be 1 to {MAX_WEEKS}")
+        last = end - timedelta(days=end.weekday())
+        mondays = [last - timedelta(weeks=i) for i in reversed(range(weeks))]
+        span = _date_range(mondays[0], last + timedelta(days=6), limit=None)
+        metrics = [METRICS[key] for key in WEEKLY_METRICS]
+        series = await _gather(self._series(m, span) for m in metrics)
+        nights = await self._sleep_by_night(span[0], span[-1])
+        workouts = await self._workouts_between(span)
+        return [
+            self._week(monday, dict(zip(WEEKLY_METRICS, series, strict=True)), nights, workouts)
+            for monday in mondays
+        ]
+
+    def _week(
+        self,
+        monday: date,
+        series: dict[MetricKey, dict[date, DayStats]],
+        nights: dict[date, list[Sample]],
+        workouts: list[Workout],
+    ) -> dict[str, Any]:
+        days = [monday + timedelta(days=i) for i in range(7)]
+        metrics: dict[str, Any] = {}
+        for key, by_day in series.items():
+            metric = METRICS[key]
+            found = [by_day[day] for day in days if day in by_day]
+            if not found:
+                continue
+            values = [x.value for x in found]
+            entry: dict[str, Any] = {
+                "unit": metric.unit,
+                "days": len(found),
+                "daily_average": _round(mean(values), metric.integer),
+            }
+            if metric.kind == "mean":
+                entry["min"] = min(x.low for x in found if x.low is not None)
+                entry["max"] = max(x.high for x in found if x.high is not None)
+            else:
+                entry["total"] = _round(sum(values), metric.integer)
+            metrics[metric.key] = entry
+        asleep = [
+            summary["asleep_min"]
+            for day in days
+            if (summary := summarize_sleep(nights.get(day, []), self._tz)) is not None
+        ]
+        done = [w for w in workouts if w.start.astimezone(self._tz).date() in days]
+        return {
+            "week_start": monday.isoformat(),
+            "week_end": days[-1].isoformat(),
+            "sleep": {
+                "nights": len(asleep),
+                "average_hours_asleep": round(mean(asleep) / 60, 2) if asleep else None,
+            },
+            "workouts": {
+                "count": len(done),
+                "minutes": round(sum(w.duration_min or 0 for w in done), 1),
+                "energy_kcal": round(sum(w.energy_kcal or 0 for w in done), 1),
+                "activities": sorted({w.activity for w in done}),
+            },
+            "metrics": metrics,
         }
 
     async def overview(self) -> dict[str, Any]:
+        metrics = list(METRICS.values())
+        listed = await _gather(self._list(f"samples/{m.key}/") for m in metrics)
         coverage: dict[str, Any] = {}
-        for kind in ("steps", "resting_hr", "hrv", "sleep"):
-            keys = await self._store.list_keys(f"samples/{kind}/")
-            coverage[kind] = _coverage(keys)
-        coverage["workouts"] = _coverage(await self._store.list_keys("workouts/"))
+        for metric, keys in zip(metrics, listed, strict=True):
+            if days := _days_on_file(keys):
+                coverage[metric.key] = {
+                    "label": metric.label,
+                    "unit": metric.unit,
+                    **_coverage(days),
+                }
+        if days := _days_on_file(await self._list("workouts/")):
+            coverage["workouts"] = _coverage(days)
         return {
             "timezone": str(self._tz),
             "today": self.today().isoformat(),
-            "status": await self._store.get_json("meta/status.json"),
+            "status": await self._get("meta/status.json"),
             "coverage": coverage,
+            "no_data": [m.key for m in metrics if m.key not in coverage],
         }
 
 
-def _coverage(keys: list[str]) -> dict[str, Any] | None:
-    days = sorted(k.rsplit("/", 1)[-1].removesuffix(".json") for k in keys)
-    if not days:
-        return None
-    return {"first_day": days[0], "last_day": days[-1], "days": len(days)}
+def _days_on_file(keys: Iterable[str]) -> list[date]:
+    return sorted(date.fromisoformat(k.rsplit("/", 1)[-1].removesuffix(".json")) for k in keys)
+
+
+def _coverage(days: list[date]) -> dict[str, Any]:
+    return {
+        "first_day": days[0].isoformat(),
+        "last_day": days[-1].isoformat(),
+        "days": len(days),
+    }

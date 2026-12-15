@@ -9,10 +9,12 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | Arquivo | Papel |
 |---|---|
 | `src/health_sync/app.py` | HTTP, autenticação, limite de corpo, ferramentas MCP |
+| `src/health_sync/metrics.py` | tipos do Saúde: chave, nome no iPhone, unidade e regra do dia |
 | `src/health_sync/models.py` | payload, números em formato pt-BR, ingest em colunas |
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
 | `docs/atalho.md` | como montar o Atalho no iPhone |
+| `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
 ## Comandos
 
@@ -38,7 +40,10 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 ## Semântica dos dados (o que não é óbvio)
 
 - **Chave de upsert:** `início|fim|origem`. Reenviar a mesma amostra é idempotente; se o início ou o fim mudar, vira outro registro.
+- **Tipo novo é uma linha em `metrics.py`.** A chave vale no envio, no bucket e nas ferramentas. O `health_name` é o nome em inglês que o atalho grava, igual ao do app Saúde em inglês.
+- **Envio sem falhas (`<tipo>_complete`):** diz que o envio traz todas as amostras do tipo entre a primeira e a última dele, como faz qualquer busca ordenada por data. O servidor apaga o que guardou nesse intervalo e não veio, porque o Saúde juntou ou apagou. As pontas nunca são apagadas, porque uma busca com limite pode cortar entre amostras de mesmo início. Uma carga agrupada por dia não manda esse campo: ela substituiria as amostras originais.
 - **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias.
+- **Tipos noturnos** (temperatura do pulso e distúrbios respiratórios) contam na noite em que terminam, como o sono.
 - **FC de repouso:** o Watch reescreve a amostra do dia com o mesmo início e um fim novo, e o bucket guarda todas as versões (a chave inclui o fim). Na leitura vale só a versão que termina por último (`latest_versions`), como no app Saúde.
 - **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
@@ -47,8 +52,10 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 
 ## Atalho do iOS (vive no iPhone, fora do repo)
 
+- Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Inclua só tipos que a pessoa tem e use uma janela em que sempre exista ao menos uma amostra.
+- O app Atalhos precisa de permissão para ler cada tipo (app Saúde › foto › Apps › Atalhos). Sem ela, a busca também vem vazia.
 - Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono** na lista; dentro do plist o valor é `Sleep` (como `Steps`, `Resting Heart Rate` e `Heart Rate Variability`).
-- Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`.
+- Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`. Veja as armadilhas em [docs/atalho.md](docs/atalho.md).
   - O filtro "nos últimos N dias" usa `Unit` 16 (dias).
   - Não use "Agrupar por": os horários de fim ficam instáveis e quebram a chave de upsert.
 - Na primeira vez que um tipo de dado sai para o domínio do serviço, o iOS pergunta se o atalho pode enviar amostras de saúde. Automações ficam paradas nessa pergunta até alguém escolher "Permitir Sempre".
