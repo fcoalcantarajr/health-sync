@@ -100,8 +100,10 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         instructions=(
             "Read-only Apple Health data for one person, pushed from their iPhone by a "
             "Shortcut. Dates are local (YYYY-MM-DD) in the reported timezone. A night of "
-            "sleep belongs to the morning it ended. Data is only as fresh as the last "
-            "Shortcut run: check get_health_overview when freshness matters."
+            "sleep belongs to the morning it ended. Ranges and trends cover up to 366 days "
+            "per call. Data is only as fresh as the last Shortcut run and only goes back "
+            "as far as get_health_overview's coverage: check it when freshness or history "
+            "matters."
         ),
     )
 
@@ -125,7 +127,7 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
         Args:
             start_date: First night (date the night ended), YYYY-MM-DD.
-            end_date: Last night, YYYY-MM-DD. Defaults to today. Max range 92 days.
+            end_date: Last night, YYYY-MM-DD. Defaults to today. Max range 366 days.
         """
         return await service.sleep(service.parse_date(start_date), service.parse_date(end_date))
 
@@ -135,7 +137,7 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
         Args:
             start_date: First day, YYYY-MM-DD.
-            end_date: Last day, YYYY-MM-DD. Defaults to today. Max range 92 days.
+            end_date: Last day, YYYY-MM-DD. Defaults to today. Max range 366 days.
         """
         return await service.workouts(service.parse_date(start_date), service.parse_date(end_date))
 
@@ -147,7 +149,7 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
         Args:
             metric: steps, resting_hr (bpm), hrv (SDNN ms) or sleep (hours asleep).
-            days: Number of days ending at end_date (1-92). Defaults to 30.
+            days: Number of days ending at end_date (1-366). Defaults to 30.
             end_date: Last day, YYYY-MM-DD. Defaults to today.
         """
         return await service.trend(metric, service.parse_date(end_date), days)

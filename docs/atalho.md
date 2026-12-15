@@ -63,7 +63,16 @@ Atenção: se o atalho for gerado por script, o nome do tipo precisa ser exatame
 Na primeira vez que cada tipo de dado é enviado, o iOS pergunta se o atalho pode enviar amostras de saúde para o domínio do serviço. Escolha **Permitir Sempre**. Sem isso, as automações ficam paradas nessa pergunta.
 
 ### 3. Automação
-Atalhos › Automação › **Hora do Dia** (ex.: 07:30 e 21:00) › **Executar Imediatamente** › Health Sync.
+No iOS 26, uma automação é um atalho com gatilho: **+** › categoria **Automação** › escolha o gatilho › ação **Executar Atalho** › Health Sync.
+
+O gatilho precisa disparar com o iPhone desbloqueado. Com ele bloqueado, o iOS não deixa ler o Saúde e nada chega ao servidor: uma automação de **Hora do Dia** às 22:10, com o iPhone bloqueado, não fez nenhum `POST`. Por isso, prefira **App › É Aberto**, com um app que você abre todo dia. Reenviar a mesma janela é idempotente, então rodar várias vezes por dia não duplica nada.
+
+### 4. Histórico (carga inicial)
+O atalho diário só cobre os últimos 3 dias. Para trazer o passado uma vez:
+1. Duplique o atalho e troque o filtro das quatro buscas para **nos últimos 365 dias**.
+2. Rode a cópia uma vez, com o iPhone desbloqueado, e confira em `get_health_overview` que a cobertura começa um ano atrás.
+
+Limites: cada `POST` aceita até 5 MB (um ano de passos dá uns 2 MB) e cada consulta MCP cobre até 366 dias. Para ir mais longe, rode a cópia de novo com o filtro "Data de Início está entre" para cada ano anterior.
 
 ## Segurança do token
 - O atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.

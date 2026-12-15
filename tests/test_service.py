@@ -1,11 +1,13 @@
-from datetime import date, datetime
+import asyncio
+from datetime import date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from health_sync.models import IngestPayload, Sample
 from health_sync.service import HealthService, night_of, sleep_stage, summarize_sleep
-from health_sync.store import MemoryStore
+from health_sync.store import IO_CONCURRENCY, MemoryStore
 
 TZ = ZoneInfo("America/Fortaleza")
 
@@ -215,9 +217,134 @@ async def test_range_limits(service: HealthService) -> None:
     with pytest.raises(ValueError, match="before"):
         await service.sleep(date(2026, 12, 14), date(2026, 12, 1))
     with pytest.raises(ValueError, match="too long"):
-        await service.workouts(date(2026, 1, 1), date(2026, 12, 1))
+        await service.workouts(date(2025, 12, 1), date(2026, 12, 2))  # 367 days
+    with pytest.raises(ValueError, match="too long"):
+        await service.trend("steps", date(2026, 12, 1), 367)
     with pytest.raises(ValueError, match="at least"):
         await service.trend("steps", date(2026, 12, 1), 0)
+    assert await service.workouts(date(2025, 12, 1), date(2026, 12, 1)) == []  # 366 days
+
+
+async def test_a_year_of_history(service: HealthService) -> None:
+    first, days = date(2025, 12, 1), 366
+    samples = []
+    for i in range(days):
+        d = first + timedelta(days=i)
+        samples.append(s("steps", f"{d}T10:00:00-03:00", f"{d}T10:30:00-03:00", 1000 + i))
+        samples.append(s("sleep", f"{d}T00:00:00-03:00", f"{d}T07:00:00-03:00", "Essencial"))
+    written = await service.ingest(IngestPayload.model_validate({"samples": samples}))
+    assert written["objects_written"] == 2 * days
+
+    last = first + timedelta(days=days - 1)
+    steps = await service.trend("steps", last, days)
+    assert steps["days_with_data"] == days
+    assert steps["series"][0] == {"date": "2025-12-01", "value": 1000.0}
+    assert steps["series"][-1] == {"date": "2026-12-01", "value": 1365.0}
+    nights = await service.sleep(first, last)
+    assert len(nights) == days and {n["asleep_min"] for n in nights} == {420.0}
+    assert (await service.overview())["coverage"]["sleep"]["days"] == days
+
+
+class CountingStore(MemoryStore):
+    """Memory store that records how many calls were in flight at once."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.in_flight = 0
+        self.peak = 0
+
+    async def _enter(self) -> None:
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        await asyncio.sleep(0.001)
+        self.in_flight -= 1
+
+    async def get_json(self, key: str) -> Any | None:
+        await self._enter()
+        return await super().get_json(key)
+
+    async def put_json(self, key: str, value: Any) -> None:
+        await self._enter()
+        await super().put_json(key, value)
+
+
+async def test_bucket_calls_run_in_parallel_but_bounded() -> None:
+    store = CountingStore()
+    service = HealthService(store, TZ)
+    samples = [
+        s(
+            "hrv",
+            f"{date(2026, 1, 1) + timedelta(days=i)}T03:00:00-03:00",
+            f"{date(2026, 1, 1) + timedelta(days=i)}T03:01:00-03:00",
+            40,
+        )
+        for i in range(100)
+    ]
+    await service.ingest(IngestPayload.model_validate({"samples": samples}))
+    assert 1 < store.peak <= IO_CONCURRENCY
+    store.peak = 0
+    trend = await service.trend("hrv", date(2026, 4, 10), 100)
+    assert trend["days_with_data"] == 100
+    assert 1 < store.peak <= IO_CONCURRENCY
+
+
+SLOW_DAY = "samples/hrv/2026-12-02.json"
+
+
+class FlakyStore(MemoryStore):
+    """The first write of SLOW_DAY lags; writes of `failing` raise."""
+
+    def __init__(self, failing: str | None = None) -> None:
+        super().__init__()
+        self.failing = failing
+        self.lagged = False
+
+    async def put_json(self, key: str, value: Any) -> None:
+        if key == self.failing:
+            raise RuntimeError("bucket unavailable")
+        if key == SLOW_DAY and not self.lagged:
+            self.lagged = True
+            await asyncio.sleep(0.05)
+        await super().put_json(key, value)
+
+
+def hrv(day: str, hour: str, value: float) -> dict:
+    return s("hrv", f"{day}T{hour}:00:00-03:00", f"{day}T{hour}:01:00-03:00", value)
+
+
+async def _second_upload(service: HealthService) -> None:
+    later = IngestPayload.model_validate({"samples": [hrv("2026-12-02", "04", 50)]})
+    await service.ingest(later)
+    await asyncio.sleep(0.1)  # let any write the first upload left behind land
+
+
+async def test_failed_upload_finishes_its_writes_before_the_next_one() -> None:
+    # One write fails while another is still running: the lock must not be released
+    # until the running one lands, or the next upload is overwritten by a stale copy.
+    store = FlakyStore(failing="samples/hrv/2026-12-01.json")
+    service = HealthService(store, TZ)
+    upload = {"samples": [hrv("2026-12-01", "03", 40), hrv("2026-12-02", "03", 41)]}
+    first = asyncio.create_task(service.ingest(IngestPayload.model_validate(upload)))
+    await asyncio.sleep(0.01)
+    second = asyncio.create_task(_second_upload(service))
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await first
+    await second
+    assert len(await store.get_json(SLOW_DAY) or {}) == 2
+
+
+async def test_cancelled_upload_finishes_its_writes_before_the_next_one() -> None:
+    store = FlakyStore()
+    service = HealthService(store, TZ)
+    upload = {"samples": [hrv("2026-12-02", "03", 41)]}
+    first = asyncio.create_task(service.ingest(IngestPayload.model_validate(upload)))
+    await asyncio.sleep(0.01)
+    first.cancel()
+    second = asyncio.create_task(_second_upload(service))
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert len(await store.get_json(SLOW_DAY) or {}) == 2
 
 
 def test_parse_date_defaults_to_today(service: HealthService) -> None:

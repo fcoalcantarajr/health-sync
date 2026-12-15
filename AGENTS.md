@@ -52,11 +52,12 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
   - O filtro "nos últimos N dias" usa `Unit` 16 (dias).
   - Não use "Agrupar por": os horários de fim ficam instáveis e quebram a chave de upsert.
 - Na primeira vez que um tipo de dado sai para o domínio do serviço, o iOS pergunta se o atalho pode enviar amostras de saúde. Automações ficam paradas nessa pergunta até alguém escolher "Permitir Sempre".
+- Com o iPhone bloqueado o Atalho não lê o Saúde, então uma automação de "Hora do Dia" não envia nada. Use um gatilho que só dispara com o iPhone em uso ("App › É Aberto"). No iOS 26 a automação é um atalho com gatilho: **+** › categoria Automação. Detalhes e a carga do histórico em [docs/atalho.md](docs/atalho.md).
 
 ## Deploy (Railway)
 
 - O build usa o `Dockerfile` e o healthcheck é `GET /health`. O serviço dorme sem tráfego, então a primeira requisição leva uns 7 s.
-- **O deploy não sai automático da `main`:** o serviço fica fixado num commit. Depois de mergear, fixe o commit do merge pelo MCP do Railway (`connect-service-source` com `commitSha`; os IDs do projeto e do serviço ficam fora do repo, peça ao dono), espere o build e confira pelo `/mcp`.
+- **O deploy é automático:** o serviço segue a `main` no GitHub, e todo merge vira deploy em produção. Depois de mergear, espere o deploy terminar (MCP do Railway, `list-deployments`) e confira pelo `/mcp`. Por isso, só mergeie o que pode ir para produção.
 - Não use `railway up`. O upload não tem commit, e aí ninguém sabe qual código está no ar.
 - Não altere variáveis nem tokens no Railway sem o dono pedir.
 

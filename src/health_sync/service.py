@@ -17,16 +17,16 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Awaitable, Iterable
 from datetime import date, datetime, timedelta
 from statistics import mean
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from health_sync.models import IngestPayload, Sample, Workout
-from health_sync.store import Store
+from health_sync.store import IO_CONCURRENCY, Store
 
-MAX_RANGE_DAYS = 92
+MAX_RANGE_DAYS = 366
 SESSION_GAP = timedelta(hours=1)
 TrendMetric = Literal["steps", "resting_hr", "hrv", "sleep"]
 
@@ -121,12 +121,34 @@ def summarize_sleep(samples: Iterable[Sample], tz: ZoneInfo) -> dict[str, Any] |
     }
 
 
-def _date_range(start: date, end: date) -> list[date]:
+async def _gather[T](calls: Iterable[Awaitable[T]], limit: int = IO_CONCURRENCY) -> list[T]:
+    """Await all calls, at most `limit` at a time, keeping their order.
+
+    A year of history is hundreds of bucket objects; one at a time that takes minutes.
+    Every call runs to the end even when another fails, and only then is the first
+    error raised, so no write is still in flight when the caller moves on.
+    """
+    gate = asyncio.Semaphore(limit)
+
+    async def run(call: Awaitable[T]) -> T:
+        async with gate:
+            return await call
+
+    results = await asyncio.gather(*(run(c) for c in calls), return_exceptions=True)
+    out: list[T] = []
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+        out.append(result)
+    return out
+
+
+def _date_range(start: date, end: date, limit: int | None = MAX_RANGE_DAYS) -> list[date]:
     if end < start:
         raise ValueError("end_date is before start_date")
     days = (end - start).days + 1
-    if days > MAX_RANGE_DAYS:
-        raise ValueError(f"range too long: {days} days (max {MAX_RANGE_DAYS})")
+    if limit is not None and days > limit:
+        raise ValueError(f"range too long: {days} days (max {limit})")
     return [start + timedelta(days=i) for i in range(days)]
 
 
@@ -149,6 +171,11 @@ class HealthService:
             return night_of(sample.end, self._tz)
         return sample.start.astimezone(self._tz).date()
 
+    async def _upsert(self, key: str, items: dict[str, dict[str, Any]]) -> None:
+        current = await self._store.get_json(key) or {}
+        current.update(items)
+        await self._store.put_json(key, current)
+
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
         grouped: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
         for sample in payload.samples:
@@ -161,10 +188,18 @@ class HealthService:
             grouped[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
 
         async with self._lock:
-            for key, items in grouped.items():
-                current = await self._store.get_json(key) or {}
-                current.update(items)
-                await self._store.put_json(key, current)
+            # Shielded so that cancelling the request (a client hanging up) does not
+            # release the lock while upserts are still writing.
+            writes = asyncio.ensure_future(
+                _gather(self._upsert(key, items) for key, items in grouped.items())
+            )
+            try:
+                await asyncio.shield(writes)
+            except asyncio.CancelledError:
+                await asyncio.wait([writes])
+                if not writes.cancelled():
+                    writes.exception()  # retrieved: the cancellation is what propagates
+                raise
             await self._store.put_json(
                 "meta/status.json",
                 {
@@ -197,12 +232,11 @@ class HealthService:
         across two nights there. The neighbouring nights are read too, so sessions at the
         edges of the range are seen whole.
         """
+        days = _date_range(first - timedelta(days=1), last + timedelta(days=1), limit=None)
         unique: dict[str, Sample] = {}
-        day = first - timedelta(days=1)
-        while day <= last + timedelta(days=1):
-            for sample in await self._samples("sleep", day):
+        for samples in await _gather(self._samples("sleep", day) for day in days):
+            for sample in samples:
                 unique[sample.key()] = sample
-            day += timedelta(days=1)
         nights: dict[date, list[Sample]] = defaultdict(list)
         for session in sleep_sessions(unique.values()):
             night = night_of(max(x.end for x in session), self._tz)
@@ -252,10 +286,8 @@ class HealthService:
         return nights
 
     async def workouts(self, start: date, end: date) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for day in _date_range(start, end):
-            out.extend(self._workout_out(w) for w in await self._workouts(day))
-        return out
+        per_day = await _gather(self._workouts(day) for day in _date_range(start, end))
+        return [self._workout_out(w) for day in per_day for w in day]
 
     async def trend(self, metric: TrendMetric, end: date, days: int) -> dict[str, Any]:
         if days < 1:
@@ -263,13 +295,14 @@ class HealthService:
         series: list[dict[str, Any]] = []
         values: list[float] = []
         span = _date_range(end - timedelta(days=days - 1), end)
-        nights = await self._sleep_by_night(span[0], span[-1]) if metric == "sleep" else {}
-        for day in span:
-            if metric == "sleep":
-                summary = summarize_sleep(nights.get(day, []), self._tz)
-                value = None if summary is None else round(summary["asleep_min"] / 60, 2)
-            else:
-                value = await self._metric(metric, day)
+        daily: list[float | None]
+        if metric == "sleep":
+            nights = await self._sleep_by_night(span[0], span[-1])
+            summaries = [summarize_sleep(nights.get(day, []), self._tz) for day in span]
+            daily = [None if x is None else round(x["asleep_min"] / 60, 2) for x in summaries]
+        else:
+            daily = await _gather(self._metric(metric, day) for day in span)
+        for day, value in zip(span, daily, strict=True):
             if value is not None:
                 series.append({"date": day.isoformat(), "value": value})
                 values.append(value)
