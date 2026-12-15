@@ -59,9 +59,12 @@ class Sample(BaseModel):
     value: float | str
     unit: str | None = None
     source: str | None = None
+    daily_aggregate: bool = False
 
     @model_validator(mode="after")
     def _normalise(self) -> Sample:
+        if self.daily_aggregate and (self.source or self.type not in {"steps", "hrv"}):
+            raise ValueError("daily aggregates must be unsourced steps or hrv")
         if self.start.tzinfo is None or self.end.tzinfo is None:
             raise ValueError("start and end must carry a UTC offset")
         if self.end < self.start:
@@ -152,6 +155,7 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
             samples.append(
                 {
                     "type": kind,
+                    "daily_aggregate": data.get(f"{kind}_daily_aggregate", False),
                     "start": cols["start"][i],
                     "end": cols["end"][i],
                     "value": cols["value"][i],

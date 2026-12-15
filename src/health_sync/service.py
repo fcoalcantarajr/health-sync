@@ -298,6 +298,13 @@ def stats_out(metric: Metric, stats: DayStats) -> dict[str, Any]:
     return out
 
 
+def _daily_aggregate(row: dict[str, Any]) -> bool:
+    if "daily_aggregate" in row:
+        return bool(row["daily_aggregate"])
+    # Only the legacy grouped imports of steps and HRV predate this flag.
+    return row.get("type") in {"steps", "hrv"} and not row.get("source")
+
+
 def unknown_units(stored: Iterable[dict[str, Any]]) -> list[str]:
     """The units in these stored samples that their type does not know. Workouts have none."""
     units = {(x["type"], x["unit"]) for x in stored if x.get("unit")}
@@ -472,8 +479,8 @@ class HealthService:
             for key, day in zip(first_days, stored, strict=True)
             if day
             and len(day) == 1
-            and all(item.get("source") for item in files[key].values())
-            and not next(iter(day.values())).get("source")
+            and day.keys().isdisjoint(files[key])
+            and _daily_aggregate(next(iter(day.values())))
         ]
 
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
