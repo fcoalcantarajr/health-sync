@@ -41,7 +41,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias.
 - **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
-  - Passos: o servidor soma iPhone e Watch quando os dois contam ao mesmo tempo, e o Saúde deduplica.
+  - Passos: o servidor soma iPhone e Watch quando os dois contam ao mesmo tempo, e o Saúde deduplica. O histórico carregado de uma vez veio em totais diários sem origem, então ali nem dá para deduplicar.
   - FC de repouso do dia atual: o Watch reescreve a amostra com o mesmo início e um fim novo, o servidor guarda todas as versões e tira a média.
 - **Referência de verdade é o app Saúde no iPhone.** Outros conectores de saúde podem estar desatualizados.
 
@@ -53,6 +53,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
   - Não use "Agrupar por": os horários de fim ficam instáveis e quebram a chave de upsert.
 - Na primeira vez que um tipo de dado sai para o domínio do serviço, o iOS pergunta se o atalho pode enviar amostras de saúde. Automações ficam paradas nessa pergunta até alguém escolher "Permitir Sempre".
 - Com o iPhone bloqueado o Atalho não lê o Saúde, então uma automação de "Hora do Dia" não envia nada. Use um gatilho que só dispara com o iPhone em uso ("App › É Aberto"). No iOS 26 a automação é um atalho com gatilho: **+** › categoria Automação. Detalhes e a carga do histórico em [docs/atalho.md](docs/atalho.md).
+- Atalhos sincroniza entre Mac e iPhone com atraso, e uma cópia velha no Mac pode desfazer uma edição feita no iPhone. Depois de editar no iPhone, feche a janela do Atalhos no Mac e confira de novo no iPhone.
 
 ## Deploy (Railway)
 
