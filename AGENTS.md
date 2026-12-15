@@ -62,6 +62,14 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 ## Git e PRs
 
 - Trabalhe numa branch; nunca faça commit direto na `main`.
-- Toda PR recebe revisão automática do Codex. Só faça merge quando essa revisão terminar sem achados e o dono tiver autorizado.
+- Toda PR recebe revisão automática do Codex. Só faça merge quando essa revisão terminar sem achados, a CI passar e o dono tiver autorizado.
+- Se a revisão do Codex no GitHub falhar ("We couldn't complete this review"), comente `@codex review` na PR para pedir de novo. Se falhar outra vez ou não começar, revise pelo Codex headless, a partir de uma cópia local da branch da PR:
+
+  ```bash
+  git fetch origin
+  codex review -c model='"gpt-6.3-astra"' -c model_reasoning_effort='"medium"' --base origin/main
+  ```
+
+  O `codex review` não aceita `--base` junto com instruções próprias. Uma revisão headless sem achados vale como revisão limpa; diga no corpo do merge que ela foi headless e com qual modelo e esforço.
 - O merge é com merge commit normal (`gh pr merge --merge`), nunca squash nem rebase. Apague a branch depois.
 - Mensagens de commit em inglês, no padrão convencional (`fix:`, `feat:`, `docs:`, `ci:`), explicando o porquê.
