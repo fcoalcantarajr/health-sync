@@ -7,25 +7,29 @@ iPhone (Atalho) ──POST /ingest──▶ health-sync (Railway) ──▶ buck
 Claude ──────────── /mcp ────────▶ health-sync ◀────────────┘
 ```
 
-## Pacote básico
+## O que ele guarda
 
-| Métrica | Tipo no payload | Agregação diária |
-|---|---|---|
-| Passos | `steps` | soma |
-| FC em repouso | `resting_hr` | média (bpm) |
-| VFC (SDNN) | `hrv` | média (ms) |
-| Sono | `sleep` | minutos dormindo/na cama/acordado e por estágio; a noite pertence à manhã em que terminou |
-| Treinos | `workouts` | lista do dia |
+O atalho atual envia passos, FC em repouso, VFC e sono. O servidor já entende os outros 34 tipos do Saúde listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, respiração, corpo, audição e mobilidade. O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
 
-Reenviar os mesmos dados é seguro: cada amostra tem chave `início|fim|origem` e é sobrescrita, não duplicada.
+| Tipo de dado | Regra do dia |
+|---|---|
+| Totais (passos, energia, minutos de exercício) | soma |
+| Leituras (FC, VFC, peso, velocidade ao caminhar) | média, menor e maior valor |
+| FC em repouso e FC ao caminhar | a leitura mais nova do dia em cada relógio |
+| Sono, temperatura do pulso e distúrbios respiratórios | contam na noite em que terminam |
+| Alertas e horas em pé | contagem |
+| Treinos | lista do dia |
+
+Reenviar os mesmos dados é seguro: cada amostra tem a chave `início|fim|origem` e é sobrescrita, não duplicada. Quando o atalho informa quantos dias mandou, o servidor também apaga dessa janela o que o Saúde juntou ou apagou.
 
 ## Endpoints
 
 - `GET /health` — público.
 - `POST /ingest` — `Authorization: Bearer $INGEST_TOKEN`. Corpo até 5 MB. Formato em [docs/atalho.md](docs/atalho.md).
+- `GET /ingest/recent?minutes=60` — mesmo token; responde `recent` se todos os tipos foram enviados há menos de 60 minutos, senão `due`. Serve para um atalho não reenviar tudo a cada vez que a automação dispara.
 - `/mcp` — só `Authorization: Bearer $MCP_TOKEN` (no claude.ai: conector personalizado, autenticação "API key" enviada como Bearer). Token na URL não é aceito.
 
-Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_sleep`, `get_workouts`, `get_trend`.
+Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary`, `get_trend`, `get_samples`, `get_latest`, `get_sleep`, `get_workouts` e `get_workout_heart_rate`.
 
 ## Variáveis de ambiente
 
