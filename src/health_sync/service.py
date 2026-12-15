@@ -198,7 +198,10 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
     if metric.kind == "count":
         return DayStats(float(len(items)), samples=len(items))
     if metric.kind == "stand":
-        hours = {x.start for x in items if stood(str(x.value))}
+        # By clock hour: two devices may record the same hour with different starts.
+        hours = {
+            x.start.replace(minute=0, second=0, microsecond=0) for x in items if stood(str(x.value))
+        }
         return DayStats(float(len(hours)), samples=len(items))
     values = [metric.convert(float(x.value), x.unit) for x in items]
     if metric.kind == "sum":

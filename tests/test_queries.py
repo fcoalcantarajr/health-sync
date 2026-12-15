@@ -151,13 +151,15 @@ async def test_resending_the_same_data_writes_nothing(
         ("high_hr_events", [(8, "", None, 1), (9, "", None, 1)], (2.0, None, None)),
         ("mindful_min", [(8, "", None, 10), (8, "", None, 15)], (15.0, None, None)),
         ("stand_hours", [(8, "Stood", None, 60), (9, "Idle", None, 60)], (1.0, None, None)),
+        # two records of the same hour are one hour standing
+        ("stand_hours", [(8, "Stood", None, 60), (8.1, "Stood", None, 50)], (1.0, None, None)),
     ],
 )
 def test_day_stats(
     kind: str, readings: list[tuple], expected: tuple[float, float | None, float | None]
 ) -> None:
     samples = [
-        Sample.model_validate(sample(kind, at(14, hour), value, minutes, unit))
+        Sample.model_validate(sample(kind, at(14, 0) + timedelta(hours=hour), value, minutes, unit))
         for hour, value, unit, minutes in readings
     ]
     stats = day_stats(METRICS[kind], samples)
