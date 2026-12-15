@@ -58,6 +58,7 @@ Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<ti
 Campos opcionais, para um atalho que sincroniza todos os tipos:
 
 - `<tipo>_complete`: `true` quando o envio traz todas as amostras do tipo entre a primeira e a última dele. Toda busca ordenada por data é assim, com ou sem limite. O servidor então apaga o que guardou nesse intervalo e o Saúde não tem mais. Não mande numa carga com "Agrupar por: Dia".
+- Para uma carga agrupada por dia, envie `steps_daily_aggregate=true` ou `hrv_daily_aggregate=true` nas colunas, ou `daily_aggregate=true` em cada objeto. Não use `_complete` nessa carga. Uma leitura nova sem origem continua individual por padrão. Para os arquivos anteriores a essa marca, o servidor presume que um registro único sem origem de passos ou VFC veio da carga agrupada.
   - Se o primeiro dia do envio já está no servidor como um agregado (uma amostra sem origem que vale pelo dia inteiro), o agregado fica, e as amostras desse dia são ignoradas. O envio pode ter começado no meio do dia, e somar os dois daria um número errado. Nos dias seguintes, as amostras tomam o lugar do agregado.
 - `sync_finished`: `true` num último envio, depois que todos os tipos chegaram. É o que `GET /ingest/recent` consulta para dizer se vale a pena sincronizar de novo.
 - `goal_active_energy` (kcal), `goal_exercise_min` (minutos) e `goal_stand_hours` (horas): as metas diárias de atividade, como número ou texto (`500`, `1.200`, `12`). Ausente ou vazio não muda nada. Zero, negativo ou texto que não é número recusa o envio inteiro com 422.

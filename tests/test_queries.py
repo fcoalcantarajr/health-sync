@@ -174,7 +174,11 @@ async def test_resending_the_same_data_writes_nothing(
 
 def aggregate(kind: str, day: int, hour: int, value: float) -> dict[str, Any]:
     """What a load grouped by day leaves: one sample, without source, for the whole day."""
-    return {**sample(kind, at(day, hour), value, minutes=60), "source": None}
+    return {
+        **sample(kind, at(day, hour), value, minutes=60),
+        "source": None,
+        "daily_aggregate": True,
+    }
 
 
 @pytest.mark.parametrize("times", [1, 2])
@@ -751,3 +755,31 @@ async def test_newest_unknown_energy_is_not_the_daily_subtotal(service: HealthSe
     assert (await service.trend("active_energy", date(2026, 12, 14), 1))["series"][0][
         "value"
     ] == 200
+
+
+async def test_unsourced_individual_does_not_block_a_new_watch_reading(
+    service: HealthService,
+) -> None:
+    await upload(service, {**sample("hrv", at(14, 8), 40), "source": None})
+    await upload(service, sample("hrv", at(14, 16), 70), hrv_complete=True)
+    assert (await service.daily_summary(date(2026, 12, 14)))["hrv_sdnn_ms"] == 55
+
+
+async def test_pre_marker_grouped_history(service: HealthService, store: MemoryStore) -> None:
+    key = "samples/steps/2026-12-14.json"
+    old = Sample.model_validate(aggregate("steps", 14, 0, 5000))
+    await store.put_json(key, {old.key(): old.model_dump(mode="json", exclude={"daily_aggregate"})})
+    await upload(service, sample("steps", at(14, 16), 100), steps_complete=True)
+    assert (await service.daily_summary(date(2026, 12, 14)))["steps"] == 5000
+
+
+def test_grouped_steps_in_columns_are_explicit() -> None:
+    payload = IngestPayload.model_validate(
+        {
+            "steps_start": at(14, 1).isoformat(),
+            "steps_end": at(14, 23).isoformat(),
+            "steps_value": "5000",
+            "steps_daily_aggregate": "true",
+        }
+    )
+    assert payload.samples[0].daily_aggregate
