@@ -8,6 +8,7 @@ normalise those before anything else sees them.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Annotated
 
@@ -58,9 +59,12 @@ class Sample(BaseModel):
     value: float | str
     unit: str | None = None
     source: str | None = None
+    daily_aggregate: bool = False
 
     @model_validator(mode="after")
     def _normalise(self) -> Sample:
+        if self.daily_aggregate and (self.source or self.type not in {"steps", "hrv"}):
+            raise ValueError("daily aggregates must be unsourced steps or hrv")
         if self.start.tzinfo is None or self.end.tzinfo is None:
             raise ValueError("start and end must carry a UTC offset")
         if self.end < self.start:
@@ -151,6 +155,7 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
             samples.append(
                 {
                     "type": kind,
+                    "daily_aggregate": data.get(f"{kind}_daily_aggregate", False),
                     "start": cols["start"][i],
                     "end": cols["end"][i],
                     "value": cols["value"][i],
@@ -161,10 +166,130 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     return samples
 
 
+WORKOUT = "workout"  # the column prefix of workouts, as a metric's key is for samples
+WORKOUT_FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source")
+_WORKOUT_REQUIRED = ("start", "end", "activity")
+
+# Units as iOS writes them in Portuguese and English, in lower case and in the singular.
+_MINUTES = {
+    **dict.fromkeys(("h", "hr", "hora", "hour"), 60.0),
+    **dict.fromkeys(("m", "min", "minuto", "minute"), 1.0),
+    **dict.fromkeys(("s", "seg", "sec", "segundo", "second"), 1 / 60),
+}
+_KCAL = {
+    # "cal" too: in Portuguese, iOS writes a workout of 350 kcal as "350 cal".
+    **dict.fromkeys(("kcal", "cal", "quilocaloria", "kilocalorie", "caloria", "calorie"), 1.0),
+    **dict.fromkeys(("kj", "quilojoule", "kilojoule"), 1 / 4.184),
+}
+_KM = {
+    **dict.fromkeys(("km", "quilômetro", "quilómetro", "kilometer", "kilometre"), 1.0),
+    **dict.fromkeys(("m", "metro", "meter", "metre"), 0.001),
+    **dict.fromkeys(("mi", "milha", "mile"), 1.609344),
+    "yd": 0.0009144,
+    "ft": 0.0003048,
+}
+# Beyond what anyone burns or covers per minute of a workout; `_amount` says what for.
+_MAX_KCAL_PER_MINUTE = 50
+_MAX_KM_PER_MINUTE = 2
+
+_NUMBER_AND_UNIT = re.compile(r"(\d[\d.,]*)\s*([^\W\d_]*)")
+_CLOCK = re.compile(r"(?:(\d+):)?(\d+):(\d\d)")
+
+
+def _amount(text: str, units: Mapping[str, float], most: float) -> float:
+    """Read "45", "5,2 km" or "1 h 5 min" as a total in the unit that counts as 1.
+
+    The text does not say if "1.464" is a thousand and something, as in Brazil, or one and a
+    half, as in the US, and iOS writes up to three decimals. The two are a thousand times
+    apart, so a workout has room for only one: the larger, unless it goes over `most`.
+    """
+    parts = _NUMBER_AND_UNIT.findall(text.lower())
+    if len(parts) == 1 and not parts[0][1]:
+        units = {"": 1.0}  # a number alone is already in that unit
+    names = [unit.removesuffix("s") or unit for _, unit in parts]
+    between = _NUMBER_AND_UNIT.sub(" ", text.lower()).replace(",", " ").split()
+    if not parts or not units.keys() >= set(names) or not {"e", "and"} >= set(between):
+        raise ValueError(f"cannot read {text!r}")
+    total = 0.0
+    for (number, _), name in zip(parts, names, strict=True):
+        value = parse_number(number, integer=not number.startswith("0"))
+        if value * units[name] > most:
+            value = parse_number(number)
+        total += value * units[name]
+    return round(total, 3)
+
+
+def _minutes(text: str, most: float) -> float:
+    """Read a duration: a clock, such as "1:05:00" or "45:12" (min:s), or an `_amount`."""
+    if clock := _CLOCK.fullmatch(text):
+        hours, minutes, seconds = clock.groups()
+        if int(seconds) >= 60 or (hours and int(minutes) >= 60):
+            raise ValueError(f"invalid clock {text!r}")
+        return round(int(hours or 0) * 60 + int(minutes) + int(seconds) / 60, 3)
+    return _amount(text, _MINUTES, most)
+
+
+def _moment(text: str, earliest: datetime | None = None) -> datetime:
+    moment = datetime.fromisoformat(text)
+    if moment.tzinfo is None:
+        raise ValueError(f"{text!r} has no UTC offset")
+    if earliest is not None and moment < earliest:
+        raise ValueError(f"{text!r} is before the start")
+    return moment
+
+
+def columns_to_workouts(data: dict[str, object]) -> list[dict[str, object]]:
+    """Turn the `workout_*` columns into workout dicts: row i of every column is one workout.
+
+    Only the start, the end and the activity are required. The other columns may be missing
+    or have blank lines, but not fewer lines: there is no telling which workouts they skip.
+    """
+    cols = {f: _column(data.get(f"{WORKOUT}_{f}")) for f in WORKOUT_FIELDS}
+    rows = max(len(cols[f]) for f in _WORKOUT_REQUIRED)
+    for field, col in cols.items():
+        if len(col) != rows and (col or field in _WORKOUT_REQUIRED):
+            raise ValueError(f"{WORKOUT}_{field} has {len(col)} rows, expected {rows}")
+    problems: list[str] = []
+
+    def read[T](field: str, i: int, reader: Callable[..., T], *args: object) -> T | None:
+        """One cell. A problem is noted, not raised, so that one answer shows them all."""
+        text = cols[field][i] if cols[field] else ""
+        try:
+            if text:
+                return reader(text, *args)
+            if field in _WORKOUT_REQUIRED:
+                raise ValueError("is blank")
+        except ValueError as exc:
+            problems.append(f"{WORKOUT}_{field} row {i + 1}: {exc}")
+        return None
+
+    workouts: list[dict[str, object]] = []
+    for i in range(rows):
+        start = read("start", i, _moment)
+        end = read("end", i, _moment, start)
+        length = 1.0  # minutes; one to spare, since the upload cuts the fraction of a second
+        if start is not None and end is not None:
+            length += (end - start).total_seconds() / 60
+        workouts.append(
+            {
+                "start": start,
+                "end": end,
+                "activity": read("activity", i, str),
+                "duration_min": read("duration", i, _minutes, length),
+                "energy_kcal": read("energy", i, _amount, _KCAL, length * _MAX_KCAL_PER_MINUTE),
+                "distance_km": read("distance", i, _amount, _KM, length * _MAX_KM_PER_MINUTE),
+                "source": read("source", i, str),
+            }
+        )
+    if problems:
+        raise ValueError("; ".join(problems[:10]))
+    return workouts
+
+
 def complete_types(data: dict[str, object]) -> frozenset[str]:
-    """Types sent with `<type>_complete` set to true."""
+    """Types sent with `<type>_complete` set to true. Workouts count as one more type."""
     found = set()
-    for kind in METRICS:
+    for kind in (*METRICS, WORKOUT):
         raw = str(data.get(f"{kind}_complete") or "").strip().lower()
         if raw not in ("", "true", "false"):
             raise ValueError(f"{kind}_complete must be true or false")
@@ -191,6 +316,8 @@ Goal = Annotated[
 class IngestPayload(BaseModel):
     """Accepts `samples` (one object per sample) and/or flat columns per type.
 
+    The same goes for `workouts` and the `workout_*` columns.
+
     `<type>_complete` says the samples of that type are an unbroken run, as any search
     sorted by start date gives: every sample the iPhone has between the first and the last
     one sent is in the upload. Stored ones in between that are not were replaced or
@@ -208,6 +335,8 @@ class IngestPayload(BaseModel):
     goal_stand_hours: Goal = None
     # Sent once every type went through, so the Shortcut can skip a run too soon after.
     sync_finished: bool = False
+    # Which Shortcut sent it. An old copy may stay on the phone after a new one is out.
+    shortcut_version: str | None = Field(default=None, max_length=20)
 
     @model_validator(mode="before")
     @classmethod
@@ -215,12 +344,13 @@ class IngestPayload(BaseModel):
         if not isinstance(data, dict):
             return data
         merged = dict(data)
-        extra = columns_to_samples(data)
-        if extra:
-            given = data.get("samples") or []
-            if not isinstance(given, list):
-                raise ValueError("samples must be a list")
-            merged["samples"] = [*given, *extra]
+        columns = {"samples": columns_to_samples(data), "workouts": columns_to_workouts(data)}
+        for field, extra in columns.items():
+            if extra:
+                given = data.get(field) or []
+                if not isinstance(given, list):
+                    raise ValueError(f"{field} must be a list")
+                merged[field] = [*given, *extra]
         merged["complete"] = complete_types(data)
         return merged
 

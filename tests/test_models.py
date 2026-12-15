@@ -152,6 +152,7 @@ def test_columns_say_when_a_type_is_complete() -> None:
     [
         {"heart_rate_complete": "3"},
         {"samples": "x", "steps_start": "2026-12-14T08:00:00-03:00"},
+        {"shortcut_version": "8" * 21},
     ],
 )
 def test_bad_flags_and_samples_are_rejected(data: dict) -> None:

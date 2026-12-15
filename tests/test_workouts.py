@@ -1,0 +1,382 @@
+"""Workouts sent as columns. All data is synthetic.
+
+Nobody has seen yet what the Shortcuts app sends for a workout. Beyond the formats asked for,
+the texts here are what Apple's own formatters write in Portuguese and in English.
+"""
+
+from datetime import date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import pytest
+from pydantic import ValidationError
+from starlette.testclient import TestClient
+
+from health_sync.app import Settings, build_app
+from health_sync.models import IngestPayload, Workout
+from health_sync.service import HealthService
+from health_sync.store import MemoryStore
+
+TZ = ZoneInfo("America/Fortaleza")
+FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source")
+
+
+def at(day: int, hour: int, minute: int = 0) -> datetime:
+    """A fixed moment in December 2026 (14/12 is a Monday)."""
+    return datetime(2026, 12, day, hour, minute, tzinfo=TZ)
+
+
+def row(start: datetime, activity: str = "Corrida", minutes: int = 45, **texts: str) -> dict:
+    """One workout, by column. `texts` are the columns the iPhone may leave blank."""
+    end = start + timedelta(minutes=minutes)
+    return {"start": start.isoformat(), "end": end.isoformat(), "activity": activity, **texts}
+
+
+def columns(*rows: dict[str, str], **extra: object) -> dict[str, object]:
+    """The upload the Shortcut makes: one text per column, one line per workout."""
+    sent = {f"workout_{f}": "\n".join(r.get(f, "") for r in rows) for f in FIELDS}
+    return {**sent, **extra}
+
+
+def workouts(*rows: dict[str, str]) -> list[Workout]:
+    return IngestPayload.model_validate(columns(*rows)).workouts
+
+
+def one(minutes: int = 45, **texts: str) -> Workout:
+    (workout,) = workouts(row(at(14, 6), minutes=minutes, **texts))
+    return workout
+
+
+# ---- reading the columns --------------------------------------------------------
+
+
+def test_each_row_is_a_workout() -> None:
+    run, lift = workouts(
+        row(at(14, 6), duration="40 min", energy="350 kcal", distance="5,2 km", source="Watch"),
+        row(at(15, 7), "Musculação", 60, energy="1.464 kJ"),
+    )
+    assert run.model_dump() == {
+        "activity": "Corrida",
+        "start": at(14, 6),
+        "end": at(14, 6, 45),
+        "duration_min": 40.0,
+        "energy_kcal": 350.0,
+        "distance_km": 5.2,
+        "source": "Watch",
+    }
+    # blank lines: the duration comes from the start and the end, the rest is unknown
+    assert (lift.activity, lift.duration_min, lift.energy_kcal) == ("Musculação", 60.0, 349.904)
+    assert (lift.distance_km, lift.source) == (None, None)
+
+
+def test_only_start_end_and_activity_are_required() -> None:
+    payload = IngestPayload.model_validate(
+        {f"workout_{field}": text for field, text in row(at(14, 6)).items()}
+    )
+    (workout,) = payload.workouts
+    assert (workout.duration_min, workout.energy_kcal, workout.distance_km) == (45.0, None, None)
+
+
+@pytest.mark.parametrize(
+    ("text", "minutes"),
+    [
+        ("45", 45),
+        ("45,5", 45.5),
+        ("45.5", 45.5),
+        ("45 min", 45),
+        ("45\N{NO-BREAK SPACE}min", 45),
+        ("45m", 45),
+        ("45,2 min", 45.2),
+        ("1 h 5 min", 65),
+        ("1h 5min", 65),
+        ("1 hr 5 min", 65),
+        ("1 hr, 5 min", 65),
+        ("2 hrs", 120),
+        ("1 h e 5 min", 65),
+        ("1 h, 5 min e 12 seg", 65.2),
+        ("1 hora e 5 minutos", 65),
+        ("1 hour, 5 minutes, 12 seconds", 65.2),
+        ("1:05:00", 65),
+        ("0:45:12", 45.2),
+        ("45:12", 45.2),
+        ("59 secs", 0.983),
+        ("2712 s", 45.2),
+        ("2.712 seg", 45.2),
+        ("2,712 sec", 45.2),
+        ("1,087 h", 65.22),
+        ("1.087 hr", 65.22),
+    ],
+)
+def test_duration(text: str, minutes: float) -> None:
+    assert one(minutes=120, duration=text).duration_min == minutes
+
+
+@pytest.mark.parametrize(
+    ("text", "kcal"),
+    [
+        ("350", 350),
+        ("350,5", 350.5),
+        ("350 kcal", 350),
+        ("0 kcal", 0),
+        ("1.464 kJ", 349.904),
+        ("1,464 kJ", 349.904),
+        ("1464.4 kJ", 350),
+        ("1.464 kcal", 1464),
+        ("1.464,5 kcal", 1464.5),
+        # three decimals, not thousands: nobody burns 350 thousand kcal
+        ("350,123 kcal", 350.123),
+        ("350.123 kcal", 350.123),
+        ("9,876 kcal", 9.876),
+        # how iOS writes kilocalories for a workout
+        ("350 cal", 350),
+        ("350 Cal", 350),
+        ("350 calorias", 350),
+        ("350 quilocalorias", 350),
+        ("350 kilocalories", 350),
+    ],
+)
+def test_energy(text: str, kcal: float) -> None:
+    assert one(energy=text).energy_kcal == kcal
+
+
+@pytest.mark.parametrize(
+    ("text", "km"),
+    [
+        ("5,2", 5.2),
+        ("5,2 km", 5.2),
+        ("5.2 km", 5.2),
+        ("5,2 quilômetros", 5.2),
+        ("5200 m", 5.2),
+        ("5.200 m", 5.2),
+        ("5,200 m", 5.2),
+        ("800 metros", 0.8),
+        ("3.2 mi", 5.15),
+        ("3,2 milhas", 5.15),
+        ("3.231 mi", 5.2),
+        ("12,345 km", 12.345),
+        ("12.345 km", 12.345),
+        ("0,497 km", 0.497),
+        ("1,093.6 yd", 1),
+        ("2,625 ft", 0.8),
+    ],
+)
+def test_distance(text: str, km: float) -> None:
+    assert one(distance=text).distance_km == km
+
+
+def test_a_number_below_one_is_never_thousands() -> None:
+    # Over five hours, 497 km would pass for a distance.
+    assert one(minutes=300, distance="0,497 km").distance_km == 0.497
+
+
+# ---- what is refused ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("column", "text"),
+    [
+        ("start", "ontem"),
+        ("start", "2026-12-14T06:00:00"),  # no offset
+        ("start", ""),
+        ("end", "2026-12-14T06:45"),
+        ("end", "2026-12-14T05:59:00-03:00"),  # before the start
+        ("activity", ""),
+        ("duration", "quarenta e cinco minutos"),
+        ("duration", "45 kcal"),
+        ("duration", "1 h 5"),
+        ("duration", "-45 min"),
+        ("energy", "350 W"),
+        ("energy", "0,41 kWh"),
+        ("energy", "45:12"),
+        ("energy", "1.46.4 kJ"),
+        ("distance", "5,2 min"),
+        ("distance", "--"),
+    ],
+)
+def test_unreadable_text_names_its_column_and_row(column: str, text: str) -> None:
+    good = row(at(13, 6), duration="45 min", energy="350 kcal", distance="5,2 km")
+    with pytest.raises(ValidationError, match=f"workout_{column} row 2: ") as caught:
+        workouts(good, {**good, **row(at(14, 6)), column: text})
+    assert caught.value.error_count() == 1
+
+
+def test_every_unreadable_column_shows_in_one_answer() -> None:
+    # A test on the iPhone costs a person's time: one run should show all that is wrong.
+    with pytest.raises(ValidationError) as caught:
+        one(duration="x min", energy="y kcal", distance="z km")
+    message = str(caught.value)
+    assert "'x min'" in message and "'y kcal'" in message and "'z km'" in message
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"workout_start": ""}, "workout_start has 0 rows, expected 2"),
+        ({"workout_end": at(13, 7).isoformat()}, "workout_end has 1 rows, expected 2"),
+        ({"workout_activity": "\n"}, "workout_activity has 0 rows, expected 2"),
+        # a search that skips the blank ones would give a distance to the wrong workout
+        ({"workout_distance": "5,2 km"}, "workout_distance has 1 rows, expected 2"),
+        ({"workouts": "x"}, "workouts must be a list"),
+        ({"workout_complete": "sim"}, "workout_complete must be true or false"),
+    ],
+)
+def test_columns_that_do_not_match_are_refused(change: dict[str, str], message: str) -> None:
+    sent = columns(row(at(13, 6)), row(at(14, 6)))
+    with pytest.raises(ValidationError, match=message):
+        IngestPayload.model_validate(sent | change)
+
+
+def test_an_optional_column_alone_is_refused() -> None:
+    with pytest.raises(ValidationError, match="workout_duration has 1 rows, expected 0"):
+        IngestPayload.model_validate({"workout_duration": "45 min"})
+
+
+def test_the_endpoint_answers_422_with_the_column() -> None:
+    app = build_app(Settings(ingest_token="ingest", mcp_token="mcp"), MemoryStore())
+    headers = {"Authorization": "Bearer ingest"}
+    with TestClient(app) as client:
+        bad = client.post(
+            "/ingest", json=columns(row(at(14, 6), duration="45 voltas")), headers=headers
+        )
+        good = client.post(
+            "/ingest", json=columns(row(at(14, 6), duration="45 min")), headers=headers
+        )
+    assert bad.status_code == 422
+    (detail,) = bad.json()["details"]
+    assert "workout_duration row 1: cannot read '45 voltas'" in detail["msg"]
+    assert (good.status_code, good.json()["workouts"]) == (200, 1)
+
+
+# ---- storing them ---------------------------------------------------------------
+
+
+@pytest.fixture
+def store() -> MemoryStore:
+    return MemoryStore()
+
+
+@pytest.fixture
+def service(store: MemoryStore) -> HealthService:
+    return HealthService(store, TZ)
+
+
+async def upload(service: HealthService, *rows: dict[str, str], **extra: object) -> dict[str, int]:
+    return await service.ingest(IngestPayload.model_validate(columns(*rows, **extra)))
+
+
+async def stored(service: HealthService) -> list[tuple[str, str]]:
+    """(start, activity) of every workout of the month."""
+    found = await service.workouts(date(2026, 12, 1), date(2026, 12, 31))
+    return [(w["start"][8:16], w["activity"]) for w in found]
+
+
+async def test_complete_upload_drops_a_workout_deleted_in_the_middle(
+    service: HealthService,
+) -> None:
+    await upload(
+        service,
+        row(at(9, 6), "Ciclismo"),
+        row(at(11, 6)),
+        row(at(12, 6), "Yoga"),
+        row(at(13, 6), "Natação"),
+        row(at(13, 18), "Caminhada"),
+        row(at(14, 6)),
+        row(at(14, 6), "Trilha"),
+        row(at(15, 6), "Remo"),
+    )
+    kept = [row(at(14, 6)), row(at(13, 18), "Caminhada"), row(at(11, 6))]  # newest first
+    result = await upload(service, *kept, workout_complete="true")
+    assert (result["workouts"], result["stale_removed"]) == (3, 2)
+    assert await stored(service) == [
+        ("09T06:00", "Ciclismo"),  # before the first one sent
+        ("11T06:00", "Corrida"),
+        ("13T18:00", "Caminhada"),
+        ("14T06:00", "Corrida"),
+        ("14T06:00", "Trilha"),  # starts with the last one sent: the ends stay
+        ("15T06:00", "Remo"),  # after it
+    ]
+    overview = await service.overview()
+    assert overview["coverage"]["workouts"]["days"] == 5  # the 12th is gone
+    assert overview["status"]["last_ingest_removed"] == 2
+
+
+async def test_upload_not_marked_complete_only_adds(service: HealthService) -> None:
+    await upload(service, row(at(12, 6), "Yoga"))
+    result = await upload(service, row(at(11, 6)), row(at(13, 6)), workout_complete="false")
+    assert result["stale_removed"] == 0
+    assert len(await stored(service)) == 3
+
+
+async def test_complete_upload_without_workouts_deletes_nothing(service: HealthService) -> None:
+    await upload(service, *[row(at(d, 6)) for d in (11, 12, 13)])
+    result = await upload(service, workout_complete="true")
+    assert (result["workouts"], result["stale_removed"]) == (0, 0)
+    assert len(await stored(service)) == 3
+
+
+async def test_workouts_and_samples_are_cleared_apart(service: HealthService) -> None:
+    moments = [at(d, 6) for d in (11, 12, 13)]
+    readings = {
+        "heart_rate_start": "\n".join(m.isoformat() for m in moments),
+        "heart_rate_end": "\n".join(m.isoformat() for m in moments),
+        "heart_rate_value": "100\n110\n120",
+    }
+    await upload(service, *[row(m) for m in moments], **readings)
+    await upload(service, row(moments[0]), row(moments[2]), workout_complete="true")
+    assert len(await stored(service)) == 2
+    heart = await service.samples("heart_rate", date(2026, 12, 11), date(2026, 12, 13))
+    assert heart["total"] == 3
+
+
+async def test_resending_the_same_workouts_writes_nothing(
+    service: HealthService, store: MemoryStore
+) -> None:
+    rows = [row(at(d, 6), energy="1.464 kJ", distance="3.2 mi", source="Watch") for d in (12, 13)]
+    assert (await upload(service, *rows, workout_complete="true"))["objects_written"] == 2
+    before = {k: v for k, v in store.objects.items() if k.startswith("workouts/")}
+    again = await upload(service, *rows, workout_complete="true")
+    assert (again["objects_written"], again["stale_removed"]) == (0, 0)
+    assert {k: v for k, v in store.objects.items() if k.startswith("workouts/")} == before
+
+
+async def test_the_list_of_objects_still_works_and_is_the_same_workout(
+    service: HealthService,
+) -> None:
+    run = row(at(14, 6), source="Watch")
+    listed: dict[str, Any] = {**run, "energy_kcal": "1.464", "duration_min": "40,5"}
+    await service.ingest(IngestPayload.model_validate({"workouts": [listed]}))
+    (before,) = await service.workouts(date(2026, 12, 14), date(2026, 12, 14))
+    assert (before["energy_kcal"], before["duration_min"]) == (1.464, 40.5)  # read as always
+    # Both at once, and the columns update the workout that came in the list.
+    sent = columns({**run, "energy": "350 kcal"}, workouts=[row(at(15, 6), "Yoga")])
+    assert (await service.ingest(IngestPayload.model_validate(sent)))["workouts"] == 2
+    assert await stored(service) == [("14T06:00", "Corrida"), ("15T06:00", "Yoga")]
+    (after,) = await service.workouts(date(2026, 12, 14), date(2026, 12, 14))
+    assert after["energy_kcal"] == 350.0
+
+
+async def test_heart_rate_of_a_workout_sent_as_columns(service: HealthService) -> None:
+    readings = [at(14, 5, 59), at(14, 6, 1), at(14, 6, 20), at(14, 6, 46)]
+    moments = "\n".join(m.isoformat() for m in readings)
+    await upload(
+        service,
+        row(at(14, 6), duration="40 min", energy="350 kcal"),
+        heart_rate_start=moments,
+        heart_rate_end=moments,
+        heart_rate_value="70\n110\n160\n90",
+    )
+    (workout,) = await service.workout_heart_rate(date(2026, 12, 14), date(2026, 12, 14))
+    assert (workout["activity"], workout["duration_min"], workout["energy_kcal"]) == (
+        "Corrida",
+        40.0,
+        350.0,
+    )
+    heart = workout["heart_rate"]
+    assert (heart["average"], heart["min"], heart["max"]) == (135.0, 110.0, 160.0)
+    assert heart["series"] == [{"minute": 1, "bpm": 110.0}, {"minute": 20, "bpm": 160.0}]
+
+
+@pytest.mark.parametrize("duration", ["45:60", "1:60:00"])
+def test_clock_rejects_invalid_fields(duration: str) -> None:
+    with pytest.raises(ValidationError, match="invalid clock"):
+        one(duration=duration)
