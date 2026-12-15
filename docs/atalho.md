@@ -25,7 +25,7 @@ Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<ti
 
 Campos opcionais, para um atalho que sincroniza todos os tipos:
 
-- `<tipo>_days`: quantos dias a busca cobriu, de 1 a 35 (por exemplo, `3`). Diz ao servidor que veio tudo daquele período. Assim ele apaga o que guardou e o Saúde não tem mais. Não mande esse campo numa carga de histórico.
+- `<tipo>_complete`: `true` quando o envio traz todas as amostras do tipo entre a primeira e a última dele. Toda busca ordenada por data é assim, com ou sem limite. O servidor então apaga o que guardou nesse intervalo e o Saúde não tem mais. Não mande numa carga com "Agrupar por: Dia".
 - `sync_finished`: `true` num último envio, depois que todos os tipos chegaram. É o que `GET /ingest/recent` consulta para dizer se vale a pena sincronizar de novo.
 - Com `POST /ingest?reply=text`, o servidor responde só `accepted`, mais fácil de testar no atalho do que um JSON.
 
@@ -100,7 +100,7 @@ Um atalho gerado com `plistlib` é importado mesmo quando está errado. Estes er
 
 - **Nome do tipo:** o plist guarda o nome em inglês do app Saúde (`Active Energy`, `Walking + Running Distance`, `Cardio Fitness`), mesmo com o iPhone em português. Está confirmado para os quatro tipos do atalho atual; os outros nomes ainda não passaram por um envio real. A lista está no Mac, em `/System/Library/Frameworks/HealthKit.framework/Versions/A/Resources/`, nos arquivos `Localizable-*.loctable`.
 - **Sem data, sete dias:** uma busca sem filtro de data procura só nos últimos 7 dias. Escreva sempre o período.
-- **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. Isso acontece quando não há amostra no período e também quando o app Atalhos não tem permissão para ler aquele tipo.
+- **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. O aviso é o mesmo para nome errado, falta de permissão e falta de amostra no período. Uma saída, ainda não testada: em vez dos últimos dias, buscar as N amostras mais recentes num período de anos, com `<tipo>_complete`.
 - **"Se" com a entrada do atalho vazia:** dá "Escolha um valor para cada parâmetro nesta ação". Passe a entrada por uma ação **Texto** antes de testar.
 - **"Tem qualquer valor" num texto vazio é verdadeiro.** Para saber se há conteúdo, teste com "contém". Já uma variável que nunca recebeu nada conta como vazia.
 - **Atalho que roda outro:** no Mac, a execução ficou parada esperando uma confirmação que aparece fora do app Atalhos. Numa automação isso pode travar tudo, então prefira um atalho só.

@@ -271,20 +271,25 @@ class HealthService:
         return start.astimezone(self._tz).date()
 
     async def _save(
-        self, key: str, items: dict[str, dict[str, Any]], since: datetime | None
+        self,
+        key: str,
+        items: dict[str, dict[str, Any]],
+        run: tuple[datetime, datetime] | None,
     ) -> tuple[int, int]:
         """Upsert `items` into one object; return (objects written, stale items removed).
 
-        With `since`, stored items that start from then on and are not in `items` go away:
-        the iPhone replaced or deleted them.
+        With `run`, the first and last start of an unbroken upload, stored items that start
+        strictly between them and are not in `items` go away: the iPhone replaced or
+        deleted them. The ends stay, since a search may stop among equal starts.
         """
         current: dict[str, dict[str, Any]] = await self._get(key) or {}
         kept = current
-        if since is not None:
+        if run is not None:
+            first, last = run
             kept = {
                 k: v
                 for k, v in current.items()
-                if k in items or datetime.fromisoformat(v["start"]) < since
+                if k in items or not first < datetime.fromisoformat(v["start"]) < last
             }
         merged = {**kept, **items}
         if merged == current:
@@ -296,10 +301,24 @@ class HealthService:
                 await self._store.delete(key)
         return 1, len(current) - len(kept)
 
+    async def _runs(self, payload: IngestPayload) -> dict[str, tuple[datetime, datetime]]:
+        """Each object an unbroken upload covers, with the run's first and last start."""
+        runs: dict[str, tuple[datetime, datetime]] = {}
+        for kind in payload.complete:
+            sent = [x for x in payload.samples if x.type == kind]
+            if not sent:
+                continue
+            run = (min(x.start for x in sent), max(x.start for x in sent))
+            days = [self._day_of(kind, x.start, x.end) for x in sent]
+            prefix = f"samples/{kind}/"
+            on_file = _days_on_file(await self._list(prefix))
+            for day in {*days, *(d for d in on_file if min(days) <= d <= max(days))}:
+                runs[f"{prefix}{day}.json"] = run
+        return runs
+
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
         now = datetime.now(self._tz)
         files: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
-        since: dict[str, datetime] = {}
         for sample in payload.samples:
             day = self._day_of(sample.type, sample.start, sample.end)
             files[f"samples/{sample.type}/{day}.json"][sample.key()] = sample.model_dump(
@@ -308,23 +327,15 @@ class HealthService:
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()
             files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
-        # A type sent with its window came whole. Without any sample it is left alone:
-        # an empty answer can also mean the Shortcut has no access to that type.
-        sent = {sample.type for sample in payload.samples}
-        for kind, start in payload.windows.items():
-            if kind in sent and start <= now:
-                for day in _date_range(
-                    self._day_of(kind, start, start), self._day_of(kind, now, now), limit=None
-                ):
-                    key = f"samples/{kind}/{day}.json"
-                    files.setdefault(key, {})
-                    since[key] = start
 
         async with self._lock:
+            runs = await self._runs(payload)
+            for key in runs:
+                files.setdefault(key, {})
             # Shielded so that cancelling the request (a client hanging up) does not
             # release the lock while upserts are still writing.
             writes = asyncio.ensure_future(
-                _gather(self._save(key, items, since.get(key)) for key, items in files.items())
+                _gather(self._save(key, items, runs.get(key)) for key, items in files.items())
             )
             try:
                 results = await asyncio.shield(writes)

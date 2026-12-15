@@ -1,4 +1,4 @@
-"""Windowed uploads and the read tools beyond sleep and steps. All data is synthetic."""
+"""Unbroken uploads and the read tools beyond sleep and steps. All data is synthetic."""
 
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -44,95 +44,110 @@ async def upload(
     return await service.ingest(IngestPayload.model_validate({"samples": list(samples), **extra}))
 
 
-def days_ago(days: int, hour: int, minute: int = 0) -> datetime:
-    """A moment relative to now: windows are checked against the real clock."""
-    day = datetime.now(TZ).date() - timedelta(days=days)
-    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=TZ)
-
-
 def at(day: int, hour: int, minute: int = 0) -> datetime:
     """A fixed moment in December 2026 (14/12 is a Monday)."""
     return datetime(2026, 12, day, hour, minute, tzinfo=TZ)
 
 
-# ---- windowed uploads -------------------------------------------------------
+# ---- uploads of an unbroken run of samples -------------------------------------
 
 
-async def test_window_drops_what_the_iphone_no_longer_has(service: HealthService) -> None:
-    old = sample("heart_rate", days_ago(5, 8), 50)  # before the window: not judged by it
+async def heart_rates(service: HealthService, first: int, last: int) -> list[tuple[str, float]]:
+    """(start, value) of every stored heart rate sample from day `first` to `last`."""
+    out = await service.samples("heart_rate", date(2026, 12, first), date(2026, 12, last))
+    return [(x["start"][8:16], x["value"]) for x in out["samples"]]
+
+
+async def test_complete_upload_drops_what_the_iphone_no_longer_has(
+    service: HealthService,
+) -> None:
     await upload(
         service,
-        old,
-        sample("heart_rate", days_ago(2, 8), 60),
-        sample("heart_rate", days_ago(1, 8), 70),
-        sample("heart_rate", days_ago(1, 9), 71),
-        sample("steps", days_ago(1, 8), 100),
+        sample("heart_rate", at(9, 8), 50),  # before the run: not judged by it
+        sample("heart_rate", at(12, 8), 60),
+        sample("heart_rate", at(13, 8), 70),
+        sample("heart_rate", at(13, 9), 71),
+        sample("steps", at(13, 8), 100),
     )
     # Since then Health merged the 8:00 reading into a longer one and lost the 9:00 one.
     result = await upload(
         service,
-        sample("heart_rate", days_ago(2, 8), 60),
-        sample("heart_rate", days_ago(1, 8), 72, minutes=10),
-        heart_rate_days=3,
+        sample("heart_rate", at(12, 8), 60),
+        sample("heart_rate", at(13, 8), 72, minutes=10),
+        sample("heart_rate", at(14, 7), 73),
+        heart_rate_complete="true",
     )
     assert result["stale_removed"] == 2
-
-    yesterday = service.today() - timedelta(days=1)
-    metrics = (await service.daily_summary(yesterday))["metrics"]
-    assert metrics["heart_rate"] == {"value": 72.0, "unit": "bpm"}
-    assert metrics["steps"]["value"] == 100  # other types have their own window
-    before = await service.daily_summary(service.today() - timedelta(days=5))
-    assert before["metrics"]["heart_rate"]["value"] == 50
+    assert await heart_rates(service, 8, 14) == [
+        ("09T08:00", 50.0),
+        ("12T08:00", 60.0),
+        ("13T08:00", 72.0),
+        ("14T07:00", 73.0),
+    ]
+    steps = (await service.daily_summary(date(2026, 12, 13)))["metrics"]["steps"]["value"]
+    assert steps == 100  # other types have their own run
     assert (await service.overview())["status"]["last_ingest_removed"] == 2
 
 
-async def test_window_without_samples_keeps_everything(service: HealthService) -> None:
-    await upload(service, sample("heart_rate", days_ago(1, 8), 70))
-    result = await upload(
-        service,
-        sample("steps", days_ago(1, 8), 100),
-        heart_rate_days=3,
-    )
+async def test_complete_upload_cut_short_deletes_nothing_outside_it(
+    service: HealthService,
+) -> None:
+    # "The latest N": the cut may fall among equal starts, so the ends are never cleared.
+    stored = [sample("heart_rate", at(d, 8), 60 + d) for d in (11, 12, 13, 14)]
+    twin = {**sample("heart_rate", at(12, 8), 99), "source": "iPhone"}
+    await upload(service, *stored, twin)
+    cut = await upload(service, stored[1], stored[2], heart_rate_complete="true")
+    assert cut["stale_removed"] == 0
+    # Sorted the wrong way, the same search returns the oldest; newer data must survive.
+    oldest = await upload(service, stored[0], stored[1], heart_rate_complete="true")
+    assert oldest["stale_removed"] == 0
+    assert len(await heart_rates(service, 11, 14)) == 5
+
+
+async def test_complete_type_without_samples_keeps_everything(service: HealthService) -> None:
+    await upload(service, sample("heart_rate", at(13, 8), 70))
+    result = await upload(service, sample("steps", at(13, 8), 100), heart_rate_complete="true")
     assert result["stale_removed"] == 0
     assert (await service.latest("heart_rate"))[0]["value"] == 70
 
 
-async def test_day_emptied_by_a_window_no_longer_counts(service: HealthService) -> None:
-    await upload(service, sample("weight", days_ago(1, 8), 80))
-    await upload(service, sample("weight", days_ago(2, 8), 81), weight_days=3)
+async def test_day_emptied_by_a_complete_upload_no_longer_counts(
+    service: HealthService,
+) -> None:
+    weights = [sample("weight", at(d, 8), 80 + d) for d in (11, 12, 13)]
+    await upload(service, *weights)
+    await upload(service, weights[0], weights[2], weight_complete="true")
     coverage = (await service.overview())["coverage"]["weight"]
-    day = (service.today() - timedelta(days=2)).isoformat()
-    assert (coverage["first_day"], coverage["last_day"], coverage["days"]) == (day, day, 1)
+    assert (coverage["first_day"], coverage["last_day"], coverage["days"]) == (
+        "2026-12-11",
+        "2026-12-13",
+        2,
+    )
 
 
-async def test_history_without_a_window_only_adds(service: HealthService) -> None:
-    await upload(service, sample("active_energy", days_ago(1, 8), 10))
-    daily = sample("active_energy", days_ago(1, 0), 300, minutes=1439)
+async def test_load_grouped_by_day_only_adds(service: HealthService) -> None:
+    await upload(service, sample("active_energy", at(13, 8), 10))
+    daily = sample("active_energy", at(13, 0), 300, minutes=1439)
     assert (await upload(service, daily))["stale_removed"] == 0
-    metrics = (await service.daily_summary(service.today() - timedelta(days=1)))["metrics"]
+    metrics = (await service.daily_summary(date(2026, 12, 13)))["metrics"]
     assert metrics["active_energy"]["value"] == 310
 
 
-async def test_window_covers_the_night_a_sleep_sample_ends(service: HealthService) -> None:
-    night = days_ago(2, 23)
-    await upload(service, sample("sleep", night, "Essencial", minutes=60))
-    await upload(
-        service,
-        sample("sleep", night, "REM", minutes=90),
-        sleep_days=3,
-    )
-    nights = await service.sleep(*[service.today() - timedelta(days=1)] * 2)
-    assert nights[0]["stages_min"] == {"core": 0.0, "deep": 0.0, "rem": 90.0}
+async def test_complete_upload_clears_sleep_stages_that_changed(service: HealthService) -> None:
+    kept = [sample("sleep", at(13, 1), "Essencial", 60), sample("sleep", at(13, 4), "REM", 60)]
+    await upload(service, *kept, sample("sleep", at(13, 2), "Profundo", 120))
+    await upload(service, *kept, sleep_complete="true")
+    (night,) = await service.sleep(date(2026, 12, 13), date(2026, 12, 13))
+    assert night["stages_min"] == {"core": 60.0, "deep": 0.0, "rem": 60.0}
 
 
 async def test_resending_the_same_data_writes_nothing(
     service: HealthService, store: MemoryStore
 ) -> None:
-    samples = [sample("hrv", days_ago(i, 3), 40 + i) for i in range(3)]
-    window = {"hrv_days": "3"}
-    assert (await upload(service, *samples, **window))["objects_written"] == 3
+    samples = [sample("hrv", at(d, 3), 40 + d) for d in (12, 13, 14)]
+    assert (await upload(service, *samples, hrv_complete="true"))["objects_written"] == 3
     before = dict(store.objects)
-    again = await upload(service, *samples, **window)
+    again = await upload(service, *samples, hrv_complete="true")
     assert (again["objects_written"], again["stale_removed"]) == (0, 0)
     data = {k: v for k, v in store.objects.items() if not k.startswith("meta/")}
     assert data == {k: v for k, v in before.items() if not k.startswith("meta/")}

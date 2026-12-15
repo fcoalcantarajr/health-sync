@@ -20,7 +20,7 @@ O atalho atual envia passos, FC em repouso, VFC e sono. O servidor já entende o
 | Alertas e horas em pé | contagem |
 | Treinos | lista do dia |
 
-Reenviar os mesmos dados é seguro: cada amostra tem a chave `início|fim|origem` e é sobrescrita, não duplicada. Quando o atalho informa quantos dias mandou, o servidor também apaga dessa janela o que o Saúde juntou ou apagou.
+Reenviar os mesmos dados é seguro: cada amostra tem a chave `início|fim|origem` e é sobrescrita, não duplicada. Quando o atalho diz que o envio não tem falhas, o servidor também apaga, entre a primeira e a última amostra, o que o Saúde juntou ou apagou.
 
 ## Endpoints
 

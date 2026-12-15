@@ -8,10 +8,9 @@ normalise those before anything else sees them.
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 
 from pydantic import (
-    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -112,8 +111,6 @@ class Workout(BaseModel):
 
 
 COLUMN_FIELDS = ("start", "end", "value", "unit", "source")
-# A sync resends a few days; a longer window is a mistake that could delete history.
-MAX_WINDOW_DAYS = 35
 
 
 def _column(raw: object) -> list[str]:
@@ -159,37 +156,32 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     return samples
 
 
-def column_windows(data: dict[str, object], now: datetime) -> dict[str, datetime]:
-    """Where each type's window starts, from the `<type>_days` fields that are filled in.
-
-    The Shortcut searches "the last N days"; counting back from `now`, a moment later,
-    can only start the window later than the search did, never earlier.
-    """
-    windows: dict[str, datetime] = {}
+def complete_types(data: dict[str, object]) -> frozenset[str]:
+    """Types sent with `<type>_complete` set to true."""
+    found = set()
     for kind in METRICS:
-        raw = str(data.get(f"{kind}_days") or "").strip()
-        if not raw:
-            continue
-        days = parse_number(raw, integer=True)
-        if not 1 <= days <= MAX_WINDOW_DAYS:
-            raise ValueError(f"{kind}_days must be 1 to {MAX_WINDOW_DAYS}")
-        windows[kind] = now - timedelta(days=days)
-    return windows
+        raw = str(data.get(f"{kind}_complete") or "").strip().lower()
+        if raw not in ("", "true", "false"):
+            raise ValueError(f"{kind}_complete must be true or false")
+        if raw == "true":
+            found.add(kind)
+    return frozenset(found)
 
 
 class IngestPayload(BaseModel):
     """Accepts `samples` (one object per sample) and/or flat columns per type.
 
-    `<type>_days` says the upload holds every sample of that type the iPhone has from the
-    last N days, so stored ones it lacks were replaced or deleted in Health. Uploads that
-    cover only part of a period (a history load) must not send it.
+    `<type>_complete` says the samples of that type are an unbroken run, as any search
+    sorted by start date gives: every sample the iPhone has between the first and the last
+    one sent is in the upload. Stored ones in between that are not were replaced or
+    deleted in Health. A load grouped by day is not such a run and must not send it.
     """
 
     model_config = ConfigDict(extra="ignore")
 
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
-    windows: dict[str, AwareDatetime] = Field(default_factory=dict)
+    complete: frozenset[str] = frozenset()
     # Sent once every type went through, so the Shortcut can skip a run too soon after.
     sync_finished: bool = False
 
@@ -205,5 +197,5 @@ class IngestPayload(BaseModel):
             if not isinstance(given, list):
                 raise ValueError("samples must be a list")
             merged["samples"] = [*given, *extra]
-        merged["windows"] = column_windows(data, datetime.now(UTC))
+        merged["complete"] = complete_types(data)
         return merged

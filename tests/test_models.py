@@ -1,5 +1,3 @@
-from datetime import UTC, datetime, timedelta
-
 import pytest
 from pydantic import ValidationError
 
@@ -132,35 +130,30 @@ def test_every_metric_is_accepted_and_unknown_ones_are_not() -> None:
         Sample.model_validate({"type": "blood", "start": start, "end": end, "value": 1})
 
 
-def test_columns_carry_their_window() -> None:
-    before = datetime.now(UTC)
+def test_columns_say_when_a_type_is_complete() -> None:
     payload = IngestPayload.model_validate(
         {
             "heart_rate_start": "2026-12-14T08:00:00-03:00\n2026-12-14T08:05:00-03:00",
             "heart_rate_end": "2026-12-14T08:00:00-03:00\n2026-12-14T08:05:00-03:00",
             "heart_rate_value": "61\n64,5",
             "heart_rate_unit": "count/min\ncount/min",
-            "heart_rate_days": "3",
-            "steps_days": "",
+            "heart_rate_complete": "true",
+            "steps_complete": "",
             "sync_finished": "true",
         }
     )
     assert [x.value for x in payload.samples] == [61.0, 64.5]
-    assert list(payload.windows) == ["heart_rate"]  # an empty window is no window
-    start = payload.windows["heart_rate"] + timedelta(days=3)
-    assert before <= start <= datetime.now(UTC)
+    assert payload.complete == {"heart_rate"}
     assert payload.sync_finished is True
 
 
 @pytest.mark.parametrize(
     "data",
     [
-        {"heart_rate_days": "0"},
-        {"heart_rate_days": "90"},  # longer than any sync window
-        {"heart_rate_days": "três"},
+        {"heart_rate_complete": "3"},
         {"samples": "x", "steps_start": "2026-12-14T08:00:00-03:00"},
     ],
 )
-def test_bad_windows_and_samples_are_rejected(data: dict) -> None:
+def test_bad_flags_and_samples_are_rejected(data: dict) -> None:
     with pytest.raises(ValidationError):
         IngestPayload.model_validate(data)
