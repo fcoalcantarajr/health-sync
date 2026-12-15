@@ -39,7 +39,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 
 - **Chave de upsert:** `início|fim|origem`. Reenviar a mesma amostra é idempotente; se o início ou o fim mudar, vira outro registro.
 - **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias.
-- **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama.
+- **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
   - Passos: o servidor soma iPhone e Watch quando os dois contam ao mesmo tempo, e o Saúde deduplica.
   - FC de repouso do dia atual: o Watch reescreve a amostra com o mesmo início e um fim novo, o servidor guarda todas as versões e tira a média.
@@ -56,7 +56,8 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 ## Deploy (Railway)
 
 - O build usa o `Dockerfile` e o healthcheck é `GET /health`. O serviço dorme sem tráfego, então a primeira requisição leva uns 7 s.
-- **O deploy não sai automático da `main`:** a origem conectada no Railway está desatualizada, e os deploys têm sido feitos por upload da CLI (`railway link`, pedindo o projeto ao dono, e depois `railway up`). Depois de mergear, faça o deploy de forma explícita e confira pelo `/mcp`.
+- **O deploy não sai automático da `main`:** o serviço fica fixado num commit. Depois de mergear, fixe o commit do merge pelo MCP do Railway (`connect-service-source` com `commitSha`; os IDs do projeto e do serviço ficam fora do repo, peça ao dono), espere o build e confira pelo `/mcp`.
+- Não use `railway up`. O upload não tem commit, e aí ninguém sabe qual código está no ar.
 - Não altere variáveis nem tokens no Railway sem o dono pedir.
 
 ## Git e PRs
