@@ -4,6 +4,7 @@ Layout in the bucket (one JSON object per metric per local day):
 
     samples/<type>/<YYYY-MM-DD>.json   {sample_key: sample}
     workouts/<YYYY-MM-DD>.json         {workout_key: workout}
+    heartbeats/<YYYY-MM-DD>.json       {key of the HRV sample: its beats}
     meta/status.json                   last ingest info, objects with an unknown unit
     meta/goals.json                    {metric: {local date it took effect: goal}}
                                        plus the imported days; see GoalHistory
@@ -29,7 +30,14 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from health_sync.metrics import METRICS, Metric, MetricKey
-from health_sync.models import WORKOUT, IngestPayload, Sample, Workout
+from health_sync.models import (
+    HEARTBEATS,
+    WORKOUT,
+    HeartbeatSeries,
+    IngestPayload,
+    Sample,
+    Workout,
+)
 from health_sync.store import IO_CONCURRENCY, Store
 
 MAX_RANGE_DAYS = 366
@@ -37,6 +45,8 @@ MAX_SAMPLE_DAYS = 31
 MAX_SAMPLES = 5000
 MAX_WEEKS = 12
 MAX_HR_POINTS = 120
+MAX_HEARTBEAT_DAYS = 7
+MAX_HEARTBEAT_SERIES = 100
 SESSION_GAP = timedelta(hours=1)
 MERGE_WINDOW = 15 * 60  # seconds; see merged_sum
 TrendStat = Literal["value", "min", "max"]
@@ -496,16 +506,20 @@ class HealthService:
     async def _runs(self, payload: IngestPayload) -> dict[str, tuple[datetime, datetime]]:
         """Each object an unbroken upload covers, with the run's first and last start."""
         runs: dict[str, tuple[datetime, datetime]] = {}
+        others = {
+            WORKOUT: ("workouts/", [x.start for x in payload.workouts]),
+            HEARTBEATS: ("heartbeats/", [x.start for x in payload.heartbeats]),
+        }
         for kind in payload.complete:
-            if kind == WORKOUT:
-                if payload.workouts:
-                    starts = [w.start for w in payload.workouts]
+            if kind in others:
+                prefix, starts = others[kind]
+                if starts:
                     first, last = min(starts), max(starts)
                     low = first.astimezone(self._tz).date()
                     high = last.astimezone(self._tz).date()
-                    for day in _days_on_file(await self._list("workouts/")):
+                    for day in _days_on_file(await self._list(prefix)):
                         if low <= day <= high:
-                            runs[f"workouts/{day}.json"] = (first, last)
+                            runs[f"{prefix}{day}.json"] = (first, last)
                 continue
             sent = [x for x in payload.samples if x.type == kind]
             if not sent:
@@ -566,6 +580,9 @@ class HealthService:
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()
             files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
+        for series in payload.heartbeats:
+            day = series.start.astimezone(self._tz).date()
+            files[f"heartbeats/{day}.json"][series.key()] = series.model_dump(mode="json")
 
         async with self._lock:
             # Asked while `files` holds only days with samples: `runs` adds others.
@@ -616,6 +633,8 @@ class HealthService:
         counts = Counter(sample.type for sample in payload.samples)
         if payload.workouts:
             counts["workouts"] = len(payload.workouts)
+        if payload.heartbeats:
+            counts["heartbeats"] = len(payload.heartbeats)
         at = now.isoformat()
         status = await self._get("meta/status.json") or {}
         if counts:
@@ -1016,14 +1035,67 @@ class HealthService:
                 }
         if days := _days_on_file(await self._list("workouts/")):
             coverage["workouts"] = _coverage(days)
+        beats = _days_on_file(await self._list("heartbeats/"))
         return {
             "timezone": str(self._tz),
             "today": self.today().isoformat(),
             "status": status,
             "coverage": coverage,
+            "heartbeats": _coverage(beats) if beats else None,
             "no_data": [m.key for m in metrics if m.key not in coverage],
             "unknown_units": unknown,
         }
+
+    # ---- heartbeats ------------------------------------------------------
+
+    async def heartbeats(self, start: date, end: date, limit: int = 50) -> dict[str, Any]:
+        if not 1 <= limit <= MAX_HEARTBEAT_SERIES:
+            raise ValueError(f"limit must be 1 to {MAX_HEARTBEAT_SERIES}")
+        days = _date_range(start, end, limit=MAX_HEARTBEAT_DAYS)
+        stored = await _gather(self._get(f"heartbeats/{day}.json") for day in days)
+        found = [HeartbeatSeries.model_validate(x) for day in stored for x in (day or {}).values()]
+        found.sort(key=lambda x: (x.start, x.end))
+        readings = await _gather(self._samples("hrv", day) for day in days)
+        hrv = {
+            (x.start, x.end, x.source or ""): round(float(x.value), 1)
+            for day in readings
+            for x in day
+            if METRICS["hrv"].knows(x.unit)  # it only knows ms
+        }
+        return {
+            "total": len(found),
+            "limit": limit,
+            "truncated": len(found) > limit,
+            "series": [
+                {
+                    "start": self._local(x.start),
+                    "end": self._local(x.end),
+                    "source": x.source,
+                    "hrv_sdnn_ms": hrv.get((x.start, x.end, x.source or "")),
+                    "beats": len(x.beats),
+                    "runs": beat_runs(x.beats),
+                }
+                for x in found[:limit]
+            ],
+        }
+
+
+def beat_runs(beats: Iterable[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Beats as runs without a lost one: when the first came and the intervals after it.
+
+    A beat's bpm comes from the interval that really preceded it. If the beat before is not
+    the one listed, the time between the two is at least twice what the bpm says. An interval
+    across such a hole would pass for a huge swing in heart rate.
+    """
+    runs: list[dict[str, Any]] = []
+    previous = -math.inf
+    for time, bpm in beats:
+        if not runs or time - previous > 1.5 * 60 / bpm:
+            runs.append({"first_beat_s": time, "intervals_ms": []})
+        else:
+            runs[-1]["intervals_ms"].append(round((time - previous) * 1000))
+        previous = time
+    return runs
 
 
 def _days_on_file(keys: Iterable[str]) -> list[date]:

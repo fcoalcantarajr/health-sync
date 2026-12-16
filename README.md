@@ -33,7 +33,7 @@ Reenviar os mesmos dados é seguro: cada amostra tem a chave `início|fim|origem
 - `GET /ingest/recent?minutes=60` — mesmo token; responde `recent` se todos os tipos foram enviados há menos de 60 minutos, senão `due`. Serve para um atalho não reenviar tudo a cada vez que a automação dispara.
 - `/mcp` — só `Authorization: Bearer $MCP_TOKEN` (no claude.ai: conector personalizado, autenticação "API key" enviada como Bearer). Token na URL não é aceito.
 
-Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary`, `get_trend`, `get_samples`, `get_latest`, `get_sleep`, `get_workouts` e `get_workout_heart_rate`.
+Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary`, `get_trend`, `get_samples`, `get_latest`, `get_sleep`, `get_workouts`, `get_workout_heart_rate` e `get_heartbeats`.
 
 ## Variáveis de ambiente
 
