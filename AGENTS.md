@@ -14,7 +14,8 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
 | `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos e o que guarda o token |
-| `docs/atalho.md` | como montar o Atalho no iPhone |
+| `docs/atalho.md` | como gerar, importar e automatizar o Atalho |
+| `docs/historico.md` | como trazer o passado, os treinos e as metas pela exportação do app Saúde |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
 ## Comandos
@@ -69,14 +70,15 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Por isso cada tipo tem a maior janela de dias que ainda é rápida (`GROUPS`, em `shortcut.py`), e os tipos que a pessoa não tem ficam de fora em `local/skip-types.txt`.
 - **O que demora é a janela, não o limite:** o iPhone lê todos os dias da busca antes de cortar. Não passe de 2.500 amostras por envio.
 - O comando `uv run python -m health_sync.shortcut --url … --out …` gera dois atalhos. `Health Sync chave` guarda o token e só é importado uma vez. `Health Sync` envia os dados e pega o token com ele. Não os edite no iPhone: mude o gerador, aumente `VERSION` e peça ao dono para importar de novo só o `Health Sync`. `get_health_overview` mostra a versão que enviou por último.
+- **Cinco tipos, os treinos e as metas não passam pelo atalho,** porque o app Atalhos não os lê. Entram pela exportação do app Saúde ([docs/historico.md](docs/historico.md)), como o histórico.
 - O app Atalhos precisa de permissão para ler cada tipo (app Saúde › foto › Apps › Atalhos). Sem ela, a busca também vem vazia.
 - Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono** na lista; dentro do plist o valor é `Sleep` (como `Steps`, `Resting Heart Rate` e `Heart Rate Variability`).
 - Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`. Veja as armadilhas em [docs/atalho.md](docs/atalho.md).
   - O filtro "nos últimos N dias" usa `Unit` 16 (dias).
   - Não use "Agrupar por": os horários de fim ficam instáveis e quebram a chave de upsert.
-- Na primeira vez que um tipo de dado sai para o domínio do serviço, o iOS pergunta se o atalho pode enviar amostras de saúde. Automações ficam paradas nessa pergunta até alguém escolher "Permitir Sempre".
-- Com o iPhone bloqueado o Atalho não lê o Saúde, então uma automação de "Hora do Dia" não envia nada. Use um gatilho que só dispara com o iPhone em uso ("App › É Aberto"). No iOS 26 a automação é um atalho com gatilho: **+** › categoria Automação. Detalhes e a carga do histórico em [docs/atalho.md](docs/atalho.md).
-- Atalhos sincroniza entre Mac e iPhone com atraso, e uma cópia velha no Mac pode desfazer uma edição feita no iPhone. Depois de editar no iPhone, feche a janela do Atalhos no Mac e confira de novo no iPhone.
+- **Na primeira execução o iPhone faz perguntas:** se pode executar outro atalho, se pode ler cada tipo (escolha todos os dados) e, uma vez por envio, se pode mandar dados de saúde ao serviço. Uma automação fica parada na pergunta até alguém escolher "Permitir Sempre". Por isso, rode o atalho e a automação uma vez à mão.
+- Com o iPhone bloqueado o Atalho não lê o Saúde, então uma automação de "Hora do Dia" não envia nada. Use "App › É Aberto", com a palavra `auto` como entrada: com uma sincronização completa há menos de 60 minutos, ela só consulta `/ingest/recent` e para. Detalhes em [docs/atalho.md](docs/atalho.md).
+- Para importar, abra o arquivo no app Arquivos do iPhone. Atalhos sincroniza entre Mac e iPhone com atraso, e uma cópia velha no Mac pode desfazer uma edição feita no iPhone. Depois de editar no iPhone, feche a janela do Atalhos no Mac e confira de novo no iPhone.
 
 ## Deploy (Railway)
 
