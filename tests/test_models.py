@@ -118,6 +118,40 @@ def test_columns_length_mismatch_rejected() -> None:
         )
 
 
+TWO_ROWS = {
+    "start": "2026-12-14T08:00:00-03:00\n2026-12-14T09:00:00-03:00",
+    "end": "2026-12-14T08:05:00-03:00\n2026-12-14T09:05:00-03:00",
+}
+
+
+@pytest.mark.parametrize("kind", ["mindful_min", "high_hr_events", "noise_events"])
+@pytest.mark.parametrize("value", [None, "", "\n", "1", "1\n2\n3"])
+def test_types_that_only_count_time_need_no_value(kind: str, value: str | None) -> None:
+    # The iPhone may send these with a start and an end, and nothing else.
+    columns = {**TWO_ROWS, "value": value, "unit": "", "source": ""}
+    payload = IngestPayload.model_validate({f"{kind}_{k}": v for k, v in columns.items()})
+    assert [(x.start.hour, x.value, x.unit, x.source) for x in payload.samples] == [
+        (8, "", None, None),
+        (9, "", None, None),
+    ]
+
+
+def test_a_value_that_fits_is_kept_where_it_is_not_needed() -> None:
+    columns = {**TWO_ROWS, "value": "a\nb"}
+    payload = IngestPayload.model_validate({f"mindful_min_{k}": v for k, v in columns.items()})
+    assert [x.value for x in payload.samples] == ["a", "b"]
+
+
+@pytest.mark.parametrize("kind", ["heart_rate", "steps", "stand_hours", "sleep"])
+@pytest.mark.parametrize(("value", "rows"), [(None, 0), ("", 0), ("1", 1)])
+def test_the_other_types_still_need_a_value_per_row(
+    kind: str, value: str | None, rows: int
+) -> None:
+    columns = {**TWO_ROWS, "value": value}
+    with pytest.raises(ValidationError, match=f"{kind}_value has {rows} rows, expected 2"):
+        IngestPayload.model_validate({f"{kind}_{k}": v for k, v in columns.items()})
+
+
 def test_every_metric_is_accepted_and_unknown_ones_are_not() -> None:
     start, end = "2026-12-14T08:00:00-03:00", "2026-12-14T08:01:00-03:00"
     for metric in METRICS.values():

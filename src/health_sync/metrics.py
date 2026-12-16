@@ -81,6 +81,11 @@ class Metric:
     def numeric(self) -> bool:
         return self.kind in ("sum", "mean")
 
+    @property
+    def needs_value(self) -> bool:
+        """Whether the value counts. If only the times do, the iPhone may send no value."""
+        return self.kind not in ("minutes", "count")
+
     def convert(self, value: float, unit: str | None) -> float:
         """`value` in `self.unit`. An unknown unit leaves the value as it came."""
         if self.unit == "°C" and unit in ("degF", "°F"):

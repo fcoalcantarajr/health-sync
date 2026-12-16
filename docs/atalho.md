@@ -50,6 +50,7 @@ Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<ti
 
 - Tipos: qualquer chave de [`metrics.py`](../src/health_sync/metrics.py). O atalho atual envia `steps`, `resting_hr`, `hrv` e `sleep`.
 - `start`, `end` e `value` precisam ter o mesmo número de linhas. `unit` e `source` podem vir vazios.
+- Em `mindful_min`, `noise_events` e `high_hr_events` só o horário conta, e o iPhone pode não mandar valor. Ali o servidor ignora a coluna `value` que faltar ou que não tiver uma linha por amostra.
 - Datas **sempre com fuso** (formato `yyyy-MM-dd'T'HH:mm:ssXXXXX`). Sem fuso, o servidor responde 422.
 - Números podem vir no formato brasileiro (`72,5`, `8.432`); o servidor converte.
 - No sono, `value` é o nome do estágio como o iPhone mostra (`Na Cama`, `Essencial`, `Profundo`, `REM`, `Sem Dormir`…, em português ou inglês).
