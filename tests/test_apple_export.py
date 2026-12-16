@@ -80,9 +80,9 @@ def service(store: MemoryStore) -> HealthService:
 
 
 async def load(service: HealthService, export: Export, limit: int = 4_000_000) -> int:
-    """Send it all to a server in memory. Returns how many days changed."""
+    """Send it all to a server in memory, months later. Returns how many objects changed."""
     changed = 0
-    for _, body in bodies(export, limit):
+    for _, body in bodies(export, limit, today=date(2027, 3, 1)):
         result = await service.ingest(IngestPayload.model_validate_json(body))
         changed += result["objects_written"]
     return changed
@@ -216,6 +216,129 @@ def test_entities_are_never_resolved() -> None:
         export_of(record("steps", "14 08:00:00", "1", "&secret;"))
 
 
+# ---- workouts and goals ----------------------------------------------------------
+
+
+def statistic(kind: str, total: str, unit: str) -> str:
+    return f'<WorkoutStatistics type="HKQuantityTypeIdentifier{kind}" sum="{total}" unit="{unit}"/>'
+
+
+def workout(activity: str, start: str, end: str, *inner: str, duration: str = "40.123") -> str:
+    return (
+        f'<Workout workoutActivityType="HKWorkoutActivityType{activity}" sourceName="{WATCH}"'
+        f' duration="{duration}" durationUnit="min" startDate="2026-12-{start} -0300"'
+        f' endDate="2026-12-{end} -0300">{"".join(inner)}</Workout>'
+    )
+
+
+def summary(day: str, energy: str, exercise: str, stand: str, unit: str = "Cal") -> str:
+    return (
+        f'<ActivitySummary dateComponents="{day}" activeEnergyBurnedGoal="{energy}"'
+        f' activeEnergyBurnedUnit="{unit}" appleExerciseTimeGoal="{exercise}"'
+        f' appleStandHoursGoal="{stand}" activeEnergyBurned="1"/>'
+    )
+
+
+async def test_workouts_arrive_whole(service: HealthService) -> None:
+    part = f"<WorkoutActivity>{statistic('ActiveEnergyBurned', '999', 'Cal')}</WorkoutActivity>"
+    elements = [
+        workout(
+            "TraditionalStrengthTraining",
+            "14 07:00:00",
+            "14 08:00:00",
+            statistic("BasalEnergyBurned", "80", "Cal"),
+            statistic("ActiveEnergyBurned", "301.234", "Cal"),
+            part,
+        ),
+        workout(
+            "SwimBikeRun",
+            "12 06:00:00",
+            "12 08:00:00",
+            statistic("ActiveEnergyBurned", "4184", "kJ"),
+            statistic("DistanceSwimming", "750", "m"),
+            statistic("DistanceCycling", "20.123", "km"),
+        ),
+        workout("Yoga", "20 06:00:00", "20 06:30:00"),  # on the day of the export, over already
+        record("heart_rate", "14 07:30:00", "120", "count/min"),
+    ]
+    assert await load(service, export_of(*elements)) == 4
+    found = await service.workout_heart_rate(date(2026, 12, 1), date(2026, 12, 20))
+    assert [
+        (w["activity"], w["duration_min"], w["energy_kcal"], w["distance_km"]) for w in found
+    ] == [
+        ("Swim Bike Run", 40.123, 1000.0, 20.873),
+        ("Traditional Strength Training", 40.123, 301.234, None),
+        ("Yoga", 40.123, None, None),
+    ]
+    assert found[1]["source"] == "Apple Watch de Fulano"
+    assert found[1]["heart_rate"]["average"] == 120.0
+    assert await load(service, export_of(*elements)) == 0
+
+
+async def test_a_workout_gone_from_health_leaves_the_server(service: HealthService) -> None:
+    days = [workout("Running", f"{d} 06:00:00", f"{d} 07:00:00") for d in (11, 12, 13)]
+    await load(service, export_of(*days))
+    await load(service, export_of(days[0], days[2]))
+    left = await service.workouts(date(2026, 12, 1), date(2026, 12, 20))
+    assert [w["start"][8:10] for w in left] == ["11", "13"]
+
+
+async def test_each_day_gets_the_goals_it_had(service: HealthService) -> None:
+    export = export_of(
+        summary("2026-12-12", "500", "0", "0"),  # zero: no such goal that day
+        summary("2026-12-13", "500", "30", "12"),
+        summary("2026-12-14", "2510.4", "30", "12", "kJ"),
+        record("active_energy", "13 08:00:00", "550", "Cal"),
+        record("active_energy", "14 08:00:00", "550", "Cal"),
+    )
+    assert export.goals[date(2026, 12, 12)] == {"goal_active_energy": 500.0}
+    await load(service, export)
+    days = [await service.daily_summary(date(2026, 12, d)) for d in (12, 13, 14)]
+    assert [d["goals"]["active_energy"]["goal"] for d in days] == [500.0, 500.0, 600.0]
+    assert [d["goals"]["active_energy"]["met"] for d in days] == [None, True, False]
+    assert ["exercise_min" in d["goals"] for d in days] == [False, True, True]
+    assert await load(service, export) == 0
+
+
+@pytest.mark.parametrize(
+    ("today", "still"),
+    [(date(2026, 12, 15), True), (date(2026, 12, 16), True), (date(2026, 12, 17), False)],
+)
+def test_the_newest_goals_hold_from_today_on_if_the_file_is_recent(
+    today: date, still: bool
+) -> None:
+    export = export_of(
+        summary("2026-12-13", "400", "30", "12"), summary("2026-12-14", "500", "0", "12")
+    )
+    ((what, body),) = bodies(export, today=today)
+    sent = json.loads(body)
+    assert what == "goals: 2 days"
+    assert sent.pop("goals") == [
+        {
+            "date": "2026-12-13",
+            "goal_active_energy": 400.0,
+            "goal_exercise_min": 30.0,
+            "goal_stand_hours": 12.0,
+        },
+        {"date": "2026-12-14", "goal_active_energy": 500.0, "goal_stand_hours": 12.0},
+    ]
+    newest = {"goal_active_energy": 500.0, "goal_exercise_min": 30.0, "goal_stand_hours": 12.0}
+    assert sent == (newest if still else {})
+
+
+def test_workouts_and_goals_keep_to_the_days_and_types_asked_for() -> None:
+    elements = [
+        *[workout("Running", f"{d} 06:00:00", f"{d} 07:00:00") for d in (11, 12, 13)],
+        *[summary(f"2026-12-{d}", "500", "30", "12") for d in (11, 12, 13)],
+    ]
+    day = date(2026, 12, 12)
+    both = export_of(*elements, since=day, until=day)
+    assert [w["start"][8:10] for w in both.workouts] == ["12"]
+    assert list(both.goals) == [day]
+    assert export_of(*elements, types=("goals",)).workouts == []
+    assert export_of(*elements, types=("workouts",)).goals == {}
+
+
 # ---- uploads ---------------------------------------------------------------------
 
 
@@ -315,6 +438,8 @@ def archive(tmp_path: Path) -> Path:
             "ms",
             inner=f"<HeartRateVariabilityMetadataList>{beats}</HeartRateVariabilityMetadataList>",
         ),
+        workout("Running", "13 06:00:00", "13 07:00:00"),
+        *[summary(f"2026-12-{d}", goal, "30", "12") for d, goal in ((12, "400"), (13, "500"))],
     )
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("apple_health_export/exportar_cda.xml", "<ClinicalDocument/>")
@@ -359,6 +484,8 @@ def test_dry_run_shows_what_there_is_and_sends_nothing(
         "steps 2 2026-12-12 to 2026-12-14 count",
         "hrv 1 2026-12-14 to 2026-12-14 ms",
         "weight 1 2026-12-14 to 2026-12-14 arroba (unknown to the server)",
+        "workouts 1 2026-12-13 to 2026-12-13 -",
+        "goals 2 2026-12-12 to 2026-12-13 1 changes",
         "beat to beat (not sent): 3 beats in 1 hrv samples",
     ]
     assert requests == []

@@ -23,7 +23,7 @@ import time
 import unicodedata
 import zipfile
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable, Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from functools import cache
 from itertools import chain, pairwise
@@ -99,6 +99,14 @@ LABELS = {
     "HKCategoryValueAppleStandHourStood": "Ficou em pé",
 }
 
+# Each activity goal: its field on the server and its attribute in an ActivitySummary.
+GOALS = {
+    "goal_active_energy": "activeEnergyBurnedGoal",
+    "goal_exercise_min": "appleExerciseTimeGoal",
+    "goal_stand_hours": "appleStandHoursGoal",
+}
+EVERYTHING = (*METRICS, "workouts", "goals")
+
 _DOCTYPE = re.compile(rb"<!DOCTYPE[^\[>]*(?:\[.*?\]\s*)?>", re.DOTALL)
 # Start, end, source, value and unit. Big-endian, so that the packed rows sort by start.
 _ROW = struct.Struct(">qqHdH")
@@ -150,8 +158,21 @@ def _source(text: str) -> str:
     return " ".join(unicodedata.normalize("NFC", text).split())
 
 
+def _amounts(workout: ElementTree.Element, kind: str) -> str:
+    """The totals of a workout whose type has `kind` in its name, such as "5.2000 km".
+
+    The server adds up several, as a triathlon has. Four decimals, because it reads a number
+    with three as either thousands or decimals.
+    """
+    return ", ".join(
+        f"{float(x.get('sum', 0)):.4f} {x.get('unit')}"
+        for x in workout.findall("WorkoutStatistics")
+        if kind in x.get("type", "") and x.get("sum")
+    )
+
+
 class Export:
-    """The samples of an export, under the server's keys.
+    """The samples, workouts and goals of an export, under the server's keys.
 
     There may be millions, so each one is a few packed bytes and every text is kept once.
     """
@@ -162,30 +183,71 @@ class Export:
         *,
         since: date | None = None,
         until: date | None = None,
-        types: Collection[str] = tuple(METRICS),
+        types: Collection[str] = EVERYTHING,
     ) -> None:
-        self._tz = tz
+        self.tz = tz
         self._types = frozenset(types)
         self._low = float("-inf") if since is None else self._midnight(since)
-        self._high = None if until is None else self._midnight(until + timedelta(days=1))
+        self._high = float("inf") if until is None else self._midnight(until + timedelta(days=1))
+        self._samples_high = self._high
         self._rows: dict[str, list[bytes]] = defaultdict(list)
         self._texts = {text: i for i, text in enumerate(dict.fromkeys(["", *LABELS.values()]))}
+        self.workouts: list[dict[str, str]] = []  # the columns the server takes, one row each
+        self.goals: dict[date, dict[str, float]] = {}
         self.ignored: Counter[str] = Counter()  # types the server does not have
         self.beats = 0
         self.beat_series = 0
 
     def _midnight(self, day: date) -> float:
-        return datetime(day.year, day.month, day.day, tzinfo=self._tz).timestamp()
+        return datetime(day.year, day.month, day.day, tzinfo=self.tz).timestamp()
+
+    def _local(self, timestamp: int) -> datetime:
+        return datetime.fromtimestamp(timestamp, self.tz)
 
     def read(self, xml: IO[bytes]) -> None:
         for element in top_elements(xml):
             if element.tag == "Record":
                 self._record(element)
-            elif element.tag == "ExportDate" and self._high is None:
+            elif element.tag == "Workout" and "workouts" in self._types:
+                self._workout(element)
+            elif element.tag == "ActivitySummary" and "goals" in self._types:
+                self._goals(element)
+            elif element.tag == "ExportDate" and self._high == float("inf"):
                 # The day of the export is not over in it, and the Shortcut covers that day.
                 # A later one could even lose what the Watch had yet to hand to the iPhone.
-                exported = datetime.fromtimestamp(_timestamp(element.get("value", "")), self._tz)
-                self._high = self._midnight(exported.date())
+                # Workouts and goals go on: nothing else sends them.
+                exported = self._local(_timestamp(element.get("value", "")))
+                self._samples_high = self._midnight(exported.date())
+
+    def _workout(self, element: ElementTree.Element) -> None:
+        start, end = (_timestamp(element.get(x, "")) for x in ("startDate", "endDate"))
+        if not self._low <= start < self._high:
+            return
+        name = element.get("workoutActivityType", "").removeprefix("HKWorkoutActivityType")
+        duration = f"{float(element.get('duration', 0)):.4f} {element.get('durationUnit')}"
+        self.workouts.append(
+            {
+                "start": self._local(start).isoformat(),
+                "end": self._local(end).isoformat(),
+                # "Traditional Strength Training". It is part of the key, so it must not change.
+                "activity": re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name),
+                "duration": duration if element.get("duration") else "",
+                "energy": _amounts(element, "ActiveEnergyBurned"),
+                "distance": _amounts(element, "Distance"),
+                "source": _source(element.get("sourceName", "")),
+            }
+        )
+
+    def _goals(self, element: ElementTree.Element) -> None:
+        day = date.fromisoformat(element.get("dateComponents", ""))
+        if not self._low <= self._midnight(day) < self._high:
+            return
+        goals = {field: float(element.get(x) or 0) for field, x in GOALS.items()}
+        unit = element.get("activeEnergyBurnedUnit")
+        energy = METRICS["active_energy"].convert(goals["goal_active_energy"], unit)
+        goals["goal_active_energy"] = round(energy, 1)
+        # Zero is how the file says there was no goal, and the server refuses it.
+        self.goals[day] = {field: goal for field, goal in goals.items() if goal > 0}
 
     def _record(self, element: ElementTree.Element) -> None:
         kind = KEYS.get(element.get("type", ""))
@@ -193,8 +255,7 @@ class Export:
             self.ignored[element.get("type", "")] += 1
             return
         start, end = (_timestamp(element.get(x, "")) for x in ("startDate", "endDate"))
-        late = self._high is not None and start >= self._high
-        if kind not in self._types or start < self._low or late:
+        if kind not in self._types or not self._low <= start < self._samples_high:
             return
         if (beats := element.find("HeartRateVariabilityMetadataList")) is not None:
             self.beat_series += 1
@@ -235,24 +296,32 @@ class Export:
         for start, end, source, value, unit in self.rows(kind):
             sample = {
                 "type": kind,
-                "start": datetime.fromtimestamp(start, self._tz).isoformat(),
-                "end": datetime.fromtimestamp(end, self._tz).isoformat(),
+                "start": self._local(start).isoformat(),
+                "end": self._local(end).isoformat(),
                 "value": value,
                 "unit": unit or None,
                 "source": source or None,
             }
-            yield start, json.dumps(sample, ensure_ascii=False).encode()
+            yield start, _json(sample)
 
     def describe(self) -> Iterator[str]:
         """What the file has, for a person to check before sending."""
         for kind in self.kinds():
             found = [(start, unit) for start, _, _, _, unit in self.rows(kind)]
-            first, last = (datetime.fromtimestamp(found[i][0], self._tz).date() for i in (0, -1))
+            first, last = (self._local(found[i][0]).date() for i in (0, -1))
             notes = [
                 unit if METRICS[kind].knows(unit) else f"{unit} (unknown to the server)"
                 for unit in sorted({unit for _, unit in found if unit})
             ]
             yield f"{kind:<24}{len(found):>9}  {first} to {last}  {', '.join(notes) or '-'}"
+        if self.workouts:
+            days = sorted(x["start"][:10] for x in self.workouts)
+            yield f"{'workouts':<24}{len(days):>9}  {days[0]} to {days[-1]}  -"
+        if self.goals:
+            rows = [self.goals[day] for day in sorted(self.goals)]
+            changes = sum(x != y for x, y in pairwise(rows))
+            span = f"{min(self.goals)} to {max(self.goals)}"
+            yield f"{'goals':<24}{len(rows):>9}  {span}  {changes} changes"
         if self.beat_series:
             yield f"beat to beat (not sent): {self.beats} beats in {self.beat_series} hrv samples"
         if self.ignored:
@@ -284,12 +353,43 @@ def batches(samples: Iterable[tuple[int, bytes]], limit: int = MAX_BYTES) -> Ite
         yield [x for _, x in batch]
 
 
-def bodies(export: Export, limit: int = MAX_BYTES) -> Iterator[tuple[str, bytes]]:
+def workouts_body(workouts: Sequence[Mapping[str, str]]) -> dict[str, Any]:
+    """All the workouts, one column per field: an export has every one there is."""
+    columns = {f"workout_{x}": "\n".join(w[x] for w in workouts) for x in workouts[0]}
+    return {**columns, "workout_complete": "true"}
+
+
+def goals_body(goals: Mapping[date, Mapping[str, float]], today: date) -> dict[str, Any]:
+    """The goals of each day, and the newest ones to hold from today on if the file is recent.
+
+    The server keeps the list to the days in it. In an older file the newest goals may have
+    changed since.
+    """
+    days = sorted(goals)
+    body: dict[str, Any] = {"goals": [{"date": day.isoformat(), **goals[day]} for day in days]}
+    if (today - days[-1]).days <= 2:
+        for day in days:
+            body |= goals[day]
+    return body
+
+
+def bodies(
+    export: Export, limit: int = MAX_BYTES, today: date | None = None
+) -> Iterator[tuple[str, bytes]]:
     """What to send, in order, each upload with a few words on it."""
     for kind in export.kinds():
         for batch in batches(export.samples(kind), limit):
             body = b'{"samples":[%b],"%b_complete":"true"}' % (b",".join(batch), kind.encode())
             yield f"{kind}: {len(batch)} samples", body
+    if export.workouts:
+        yield f"workouts: {len(export.workouts)}", _json(workouts_body(export.workouts))
+    if export.goals:
+        day = today or datetime.now(export.tz).date()
+        yield f"goals: {len(export.goals)} days", _json(goals_body(export.goals, day))
+
+
+def _json(body: object) -> bytes:
+    return json.dumps(body, ensure_ascii=False).encode()
 
 
 def upload(url: str, token: str, body: bytes) -> dict[str, Any]:
@@ -318,9 +418,9 @@ def upload(url: str, token: str, body: bytes) -> dict[str, Any]:
 
 def _types(text: str) -> tuple[str, ...]:
     names = tuple(filter(None, (name.strip() for name in text.split(","))))
-    if unknown := sorted(set(names) - METRICS.keys()):
+    if unknown := sorted(set(names) - set(EVERYTHING)):
         raise argparse.ArgumentTypeError(
-            f"unknown type {', '.join(unknown)}. The keys are: {', '.join(METRICS)}"
+            f"unknown type {', '.join(unknown)}. The keys are: {', '.join(EVERYTHING)}"
         )
     return names
 
@@ -345,8 +445,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--types",
         type=_types,
-        default=tuple(METRICS),
-        help="keys of metrics.py, separated by commas (default: all)",
+        default=EVERYTHING,
+        help="keys of metrics.py, workouts or goals, separated by commas (default: all)",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="only show what would go, without sending it"
