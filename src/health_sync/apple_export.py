@@ -171,6 +171,15 @@ def _amounts(workout: ElementTree.Element, kind: str) -> str:
     )
 
 
+def _total(workout: ElementTree.Element, name: str) -> str:
+    """A total kept on the workout itself, as exports did before there were statistics.
+
+    There a zero says nothing: strength training came with a distance of 0 km.
+    """
+    total = float(workout.get(name) or 0)
+    return f"{total:.4f} {workout.get(f'{name}Unit')}" if total else ""
+
+
 class Export:
     """The samples, workouts and goals of an export, under the server's keys.
 
@@ -232,8 +241,9 @@ class Export:
                 # "Traditional Strength Training". It is part of the key, so it must not change.
                 "activity": re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name),
                 "duration": duration if element.get("duration") else "",
-                "energy": _amounts(element, "ActiveEnergyBurned"),
-                "distance": _amounts(element, "Distance"),
+                "energy": _amounts(element, "ActiveEnergyBurned")
+                or _total(element, "totalEnergyBurned"),
+                "distance": _amounts(element, "Distance") or _total(element, "totalDistance"),
                 "source": _source(element.get("sourceName", "")),
             }
         )

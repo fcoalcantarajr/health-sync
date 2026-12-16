@@ -275,6 +275,32 @@ async def test_workouts_arrive_whole(service: HealthService) -> None:
     assert await load(service, export_of(*elements)) == 0
 
 
+async def test_older_exports_keep_the_totals_on_the_workout(service: HealthService) -> None:
+    def older(activity: str, hour: int, energy: str, distance: str, *inner: str) -> str:
+        totals = (
+            f'totalEnergyBurned="{energy}" totalEnergyBurnedUnit="kcal"'
+            f' totalDistance="{distance}" totalDistanceUnit="km"'
+        )
+        whole = workout(activity, f"14 {hour:02}:00:00", f"14 {hour:02}:40:00", *inner)
+        return whole.replace("<Workout ", f"<Workout {totals} ", 1)
+
+    newer = (statistic("ActiveEnergyBurned", "210", "Cal"), statistic("DistanceWalking", "2", "km"))
+    await load(
+        service,
+        export_of(
+            older("Running", 6, "320.5", "5.25"),
+            older("TraditionalStrengthTraining", 8, "0", "0"),  # zero: there was none to keep
+            older("Walking", 10, "999", "99", *newer),  # the statistics say it better
+        ),
+    )
+    day = date(2026, 12, 14)
+    assert [(w["energy_kcal"], w["distance_km"]) for w in await service.workouts(day, day)] == [
+        (320.5, 5.25),
+        (None, None),
+        (210.0, 2.0),
+    ]
+
+
 async def test_a_workout_gone_from_health_leaves_the_server(service: HealthService) -> None:
     days = [workout("Running", f"{d} 06:00:00", f"{d} 07:00:00") for d in (11, 12, 13)]
     await load(service, export_of(*days))
