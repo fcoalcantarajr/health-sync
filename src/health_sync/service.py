@@ -131,10 +131,10 @@ def _source_rank(source: str) -> tuple[int, str]:
     """Priority of a source, lowest first.
 
     The Shortcut does not send the order set in the Health app, so this assumes the usual
-    one: the Watch, then the iPhone, then everything else.
+    one: the Watch, then the iPhone, then everything else. A reading without source is last.
     """
     name = source.lower()
-    return (0 if "watch" in name else 1 if "iphone" in name else 2), name
+    return (0 if "watch" in name else 1 if "iphone" in name else 2 if name else 3), name
 
 
 def _merge_windows(sample: Sample) -> dict[int, float]:
@@ -153,9 +153,17 @@ def _merge_windows(sample: Sample) -> dict[int, float]:
     }
 
 
-def _merges(metric: Metric, samples: list[Sample]) -> bool:
-    """Whether to count one source at a time. Daily totals name no source: they stay whole."""
-    return metric.merge_sources and all(x.source for x in samples)
+def _readings(metric: Metric, samples: Iterable[Sample]) -> list[Sample] | None:
+    """The readings of a day that merges its sources; None for a day that counts whole.
+
+    Nothing else decides what a day is, so both sides of a midnight agree on who counts a
+    sample that crosses it. A total loaded by day tells neither who recorded it nor when, and
+    keeps its day whole. Units nobody can read have no say.
+    """
+    readable = [x for x in samples if metric.knows(x.unit)]
+    if not metric.merge_sources or any(x.daily_aggregate for x in readable):
+        return None
+    return readable
 
 
 def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
@@ -289,7 +297,7 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
             x.start.replace(minute=0, second=0, microsecond=0) for x in items if stood(str(x.value))
         }
         return DayStats(float(len(hours)), samples=len(items))
-    if _merges(metric, items):
+    if _readings(metric, items) is not None:
         # The Health app shows 55.5 steps as 55 and 0.619 km as 0.61.
         total = _round(merged_sum(metric, items), metric.integer, cut=True)
         return DayStats(total, samples=len(items))
@@ -639,7 +647,11 @@ class HealthService:
 
     async def _samples(self, kind: str, day: date) -> list[Sample]:
         raw = await self._get(f"samples/{kind}/{day.isoformat()}.json") or {}
-        return [Sample.model_validate(item) for item in raw.values()]
+        # Totals loaded by day before the mark existed get it here, and look like the others.
+        return [
+            Sample.model_validate({**x, "daily_aggregate": _daily_aggregate(x)})
+            for x in raw.values()
+        ]
 
     async def _workouts(self, day: date) -> list[Workout]:
         raw = await self._get(f"workouts/{day.isoformat()}.json") or {}
@@ -656,19 +668,23 @@ class HealthService:
         """The samples filed under `day`, cut to what the Health app counts in that day.
 
         A sample is filed whole under the day it starts, and the Health app splits one that
-        crosses midnight. For that the day before is read too: one more bucket call, made
-        for types that merge sources, even if no new sample starts today.
+        crosses midnight. Here that takes readings on both sides: next to a day that counts
+        whole, it stays where it started. So the day before is read too, even if no sample
+        starts today, and the day after only when a sample runs into it.
         """
-        # `day_stats` leaves unreadable units out, so they have no say in how the day is counted.
-        readable = [x for x in samples if metric.knows(x.unit)]
-        if not _merges(metric, readable) or day == date.min:
+        today = _readings(metric, samples)
+        if today is None or day in (date.min, date.max):
             return samples
         start = datetime(day.year, day.month, day.day, tzinfo=self._tz)
-        before = await self._samples(metric.key, day - timedelta(days=1))
-        eve = [x for x in before if metric.knows(x.unit)]
-        # A day before that does not merge has counted its last sample whole already.
-        crossing = [x for x in eve if x.end > start] if _merges(metric, eve) else []
-        return [_part(x, start, start + timedelta(days=1)) for x in (*crossing, *readable)]
+        end = start + timedelta(days=1)
+        eve = _readings(metric, await self._samples(metric.key, day - timedelta(days=1)))
+        crossing = [x for x in eve or [] if x.end > start]
+        if any(x.end > end for x in today):
+            after = await self._samples(metric.key, day + timedelta(days=1))
+            if _readings(metric, after) is None:
+                end = max(x.end for x in today)
+        # The day that takes the rest of a sample takes all of it: no later day looks this far back.
+        return [_part(x, start, x.end) for x in crossing] + [_part(x, x.start, end) for x in today]
 
     async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
         """The stats of each day in `span` that has data, reading only days on file."""

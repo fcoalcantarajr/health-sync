@@ -54,6 +54,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
   - O app corta os decimais em vez de arredondar (55,5 passos aparecem como 55), e esses totais também.
   - A ordem é Watch, iPhone e depois o resto, tirada do nome da origem, porque o atalho não manda a ordem do app (Passos › Fontes de Dados e Acesso). Um Watch com nome sem "Watch" vai para o fim da fila.
   - Uma amostra que passa de uma janela para outra, ou da meia-noite, é dividida pelo tempo. Por isso ler um dia também abre o arquivo da véspera.
+  - Um dia com total diário (marcado ou das cargas antigas) conta inteiro, e ao lado dele a amostra que cruza a meia-noite fica toda no dia em que começou. Leitura sem origem é leitura: entra na fusão, em último lugar. Quem decide isso, para os dois lados da meia-noite, é só `_readings`.
   - `get_samples` mostra as amostras dos dois aparelhos: somá-las não dá o total do dia.
   - Outro tipo que os dois registrem só ganha a marca depois de conferido com o app.
 - **FC de repouso:** o Watch reescreve a amostra do dia com o mesmo início e um fim novo, e o bucket guarda todas as versões (a chave inclui o fim). Na leitura vale só a versão que termina por último (`latest_versions`), como no app Saúde.

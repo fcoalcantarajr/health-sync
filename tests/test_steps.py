@@ -1,5 +1,6 @@
 """Totals that the iPhone and the Watch both record. All data is synthetic."""
 
+import json
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -59,6 +60,36 @@ class ReadLog(MemoryStore):
         return await super().get_json(key)
 
 
+# What a day may have on file, besides a sample that runs into the next one.
+SOURCED, UNSOURCED, MARKED, LEGACY, UNREADABLE, NO_FILE = (
+    "readings",
+    "reading without source",
+    "marked daily total",
+    "old daily total",
+    "unknown unit",
+    "no file",
+)
+DAILY_TOTALS = (MARKED, LEGACY)
+
+
+def on_file(kind: str, day: date, content: str, *extra: Row) -> dict[str, str]:
+    """The stored object of one day with `content`, worth 1000 unless nobody can read it."""
+    if content == NO_FILE:
+        return {}
+    noon = (day - DAY).days * 1440 + 720
+    total_day = content in DAILY_TOTALS
+    # A total runs from the first sample of the day to the last, here just past midnight.
+    own = (None, noon - 700, noon + 725, 1000) if total_day else (None, noon, noon + 5, 1000)
+    row, *others = rows(kind, own, *extra)
+    row["source"] = WATCH if content == SOURCED else None
+    row["unit"] = "furlong" if content == UNREADABLE else None
+    stored = [x | {"daily_aggregate": False} for x in (row, *others)]
+    stored[0]["daily_aggregate"] = content == MARKED
+    if content == LEGACY:
+        del stored[0]["daily_aggregate"]  # loaded before the mark existed
+    return {f"samples/{kind}/{day}.json": json.dumps({str(i): x for i, x in enumerate(stored)})}
+
+
 @pytest.fixture
 def store() -> ReadLog:
     return ReadLog()
@@ -92,6 +123,8 @@ async def day_value(service: HealthService, kind: str, day: date) -> float:
         pytest.param(
             [(APP, 601, 602, 300), (IPHONE, 603, 604, 90), (WATCH, 605, 606, 10)], 10, id="three"
         ),
+        pytest.param([(None, 601, 602, 300), (APP, 605, 606, 90)], 90, id="no source comes last"),
+        pytest.param([(None, 601, 602, 30), (APP, 616, 617, 90)], 120, id="no source still counts"),
     ],
 )
 def test_one_source_counts_in_each_quarter_hour(
@@ -117,13 +150,6 @@ def test_decimals_are_cut_not_rounded() -> None:
     assert total("flights", *items) == 55
     assert total("distance", *items) == 55.5
     assert total("distance", (WATCH, 601, 602, 0.5), (IPHONE, 616, 618, 0.119)) == 0.61
-
-
-def test_day_without_source_keeps_its_total(kind: str) -> None:
-    daily = (None, 20, 1400, 8432)
-    assert total(kind, daily) == 8432
-    # Nothing says who recorded the total, so nothing is left out either.
-    assert total(kind, daily, (WATCH, 601, 606, 100), (IPHONE, 601, 606, 130)) == 8662
 
 
 def test_distance_merges_after_converting_the_units() -> None:
@@ -177,14 +203,12 @@ async def test_last_steps_before_bed_keep_their_real_end(service: HealthService)
 async def test_day_before_is_read_only_when_it_can_matter(
     service: HealthService, store: ReadLog
 ) -> None:
-    # A daily total names no source. Even if its last sample ran past midnight, it stays
-    # whole in its own day and nothing of it reaches the next one.
-    await upload(service, "steps", (None, -1000, 5, 8000), (WATCH, 601, 606, 100))
+    store.objects |= on_file("steps", EVE, MARKED) | on_file("steps", DAY, SOURCED)
     store.reads.clear()
-    assert (await service.trend("steps", EVE, 1))["series"][0]["value"] == 8000
+    assert (await service.trend("steps", EVE, 1))["series"][0]["value"] == 1000
     assert store.reads == [f"samples/steps/{EVE}.json"]
     store.reads.clear()
-    assert (await service.trend("steps", DAY, 1))["series"][0]["value"] == 100
+    assert (await service.trend("steps", DAY, 1))["series"][0]["value"] == 1000
     assert store.reads == [f"samples/steps/{DAY}.json", f"samples/steps/{EVE}.json"]
 
 
@@ -212,7 +236,36 @@ async def test_unreadable_unit_does_not_undo_the_midnight_split(
     assert await day_value(service, "distance", DAY) == 0.6
 
 
-async def test_day_before_that_stays_whole_lends_nothing(service: HealthService, kind: Any) -> None:
-    await upload(service, kind, (None, -1000, -900, 80), (WATCH, -4, 6, 100), (WATCH, 601, 606, 50))
-    days = {x["date"]: x["value"] for x in (await service.trend(kind, DAY, 2))["series"]}
-    assert days == {EVE.isoformat(): 180, DAY.isoformat(): 50}
+@pytest.mark.parametrize(
+    ("kind", "eve", "day"),
+    [
+        (kind, eve, day)
+        for kind in ("steps", "distance", "flights")
+        for eve in (SOURCED, UNSOURCED, MARKED, LEGACY, UNREADABLE)
+        for day in (SOURCED, UNSOURCED, MARKED, LEGACY, UNREADABLE, NO_FILE)
+        if kind == "steps" or not {eve, day} & set(DAILY_TOTALS)  # only steps came by day
+    ],
+)
+async def test_midnight_never_loses_or_repeats_a_sample(
+    service: HealthService, store: ReadLog, kind: Any, eve: str, day: str
+) -> None:
+    # 23:56 to 00:06: 40 before midnight and 60 after. A day kept as a total takes no part.
+    store.objects |= on_file(kind, EVE, eve, (WATCH, -4, 6, 100)) | on_file(kind, DAY, day)
+    split = not {eve, day} & set(DAILY_TOTALS)
+    worth = {x: 0 if x in (UNREADABLE, NO_FILE) else 1000 for x in (eve, day)}
+    expected = [worth[eve] + (40 if split else 100), worth[day] + (60 if split else 0), 0]
+
+    after = DAY + timedelta(days=1)
+    series = (await service.trend(kind, after, 3))["series"]
+    trend = {x["date"]: x["value"] for x in series}
+    assert [trend.get(d.isoformat(), 0) for d in (EVE, DAY, after)] == expected
+    for d, value in zip((EVE, DAY, after), expected, strict=True):
+        metrics = (await service.daily_summary(d))["metrics"]
+        assert (metrics[kind]["value"] if kind in metrics else 0) == value
+    assert sum(expected) == worth[eve] + worth[day] + 100
+
+
+async def test_sample_longer_than_a_day_is_not_lost(service: HealthService, kind: Any) -> None:
+    await upload(service, kind, (WATCH, -60, 1500, 1560))  # ends an hour into the third day
+    series = (await service.trend(kind, DAY + timedelta(days=1), 3))["series"]
+    assert [x["value"] for x in series] == [60, 1500]
