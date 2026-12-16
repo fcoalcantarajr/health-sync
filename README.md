@@ -9,9 +9,7 @@ Claude ──────────── /mcp ────────▶ hea
 
 ## O que ele guarda
 
-O servidor entende 38 tipos do Saúde, listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, sono, respiração, corpo, audição e mobilidade. O atalho envia os 33 que o app Atalhos lê. Os outros cinco, os treinos e as metas entram pela exportação do app Saúde. O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
-
-O passado entra de uma vez, pela exportação do app Saúde: [docs/historico.md](docs/historico.md).
+O servidor entende 38 tipos do Saúde, listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, sono, respiração, corpo, audição e mobilidade. O atalho envia os 33 que o app Atalhos lê. Os outros cinco, os treinos, as metas e o passado entram pela [exportação do app Saúde](docs/historico.md). O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
 
 | Tipo de dado | Regra do dia |
 |---|---|
@@ -56,5 +54,6 @@ Instruções para agentes de código (e o fluxo de branch, PR e deploy) em [AGEN
 
 ## Limitações conhecidas
 
+- O que entra pela exportação do app Saúde não chega sozinho: só fica em dia quando alguém exporta e importa de novo.
 - O iOS bloqueia o Health com o iPhone travado: automações em segundo plano podem falhar. Rode o atalho com o telefone desbloqueado ou aceite lacunas (o reenvio seguinte cobre).
 - Plano Free do Railway: o serviço dorme sem tráfego e acorda na próxima requisição (primeira chamada mais lenta).

@@ -4,11 +4,17 @@ O health-sync existe para substituir o HealthAPI, um app que lê o Apple Health 
 
 ## Situação
 
-- **No ar, pelo atalho:** o atalho envia sozinho e o servidor mostra. São os 33 tipos que o app Atalhos lê.
-- **Servidor pronto; entra pela exportação:** o servidor guarda e mostra, mas o app Atalhos não lê. O dado entra quando a pessoa importa a [exportação do app Saúde](historico.md).
+- **No ar pelo atalho:** chega sozinho. A [automação](atalho.md#4-automação) roda o atalho, e o servidor guarda e mostra. São os 33 tipos que o app Atalhos lê.
+- **No ar pela exportação do app Saúde:** o app Atalhos não lê, então não chega sozinho. Alguém [exporta no iPhone e importa no Mac](historico.md), e o servidor guarda e mostra.
 - **Falta:** ainda não dá para receber ou mostrar.
 
-A situação fala do que o software faz, não de quais dados uma pessoa tem.
+A situação fala do que o software faz, não de quais dados uma pessoa tem. Também não quer dizer "conferido": passos, distância e lances de escada já foram comparados com o app Saúde ([#29](https://github.com/fcoalcantarajr/health-sync/pull/29)), e os outros tipos ficam para a [#23](https://github.com/fcoalcantarajr/health-sync/issues/23).
+
+### O que a exportação manual implica
+
+Esses dados param na última exportação e só voltam a ficar em dia quando alguém exporta e importa de novo. Até lá, um treino feito ontem não aparece, e a resposta não avisa que ele falta. As amostras vão até a véspera da exportação; treinos e metas, até o dia dela. Uma meta mudada no iPhone também só muda aqui na importação seguinte.
+
+Para saber até que dia há dado de cada tipo e de treinos, veja a cobertura em `get_health_overview`. Se isso basta para dispensar o HealthAPI, quem decide é o dono, na #23.
 
 ### Ferramentas
 
@@ -21,8 +27,8 @@ A situação fala do que o software faz, não de quais dados uma pessoa tem.
 | `get_samples` | No ar |
 | `get_latest` | No ar |
 | `get_sleep` | No ar |
-| `get_workouts` | Servidor pronto; os treinos entram pela exportação |
-| `get_workout_heart_rate` | Servidor pronto; a FC vem pelo atalho e os treinos, pela exportação |
+| `get_workouts` | No ar; os treinos chegam pela exportação |
+| `get_workout_heart_rate` | No ar; a FC chega pelo atalho e os treinos, pela exportação |
 
 ### Tipos de dado
 
@@ -30,28 +36,24 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 
 | Grupo | HealthAPI → health-sync | Situação |
 |---|---|---|
-| Atividade | `stepCount` → `steps` | No ar, pelo atalho; só os dias da carga do histórico, sem origem, ainda somam iPhone e Watch |
-| Atividade | `distanceWalkingRunning` → `distance`, `flightsClimbed` → `flights`, `activeEnergyBurned` → `active_energy`, `basalEnergyBurned` → `basal_energy`, `exerciseTime` → `exercise_min`, `appleStandTime` → `stand_min`, `appleStandHours` → `stand_hours`, `mindfulSession` → `mindful_min` | No ar, pelo atalho |
-| Atividade | `timeInDaylight` → `daylight_min` | Servidor pronto; entra pela exportação |
-| Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | Servidor pronto; a origem é a exportação do app Saúde, porque o app Atalhos não lê metas |
-| Coração | `restingHeartRate` → `resting_hr`, `heartRateVariability` → `hrv` | No ar, pelo atalho |
-| Coração | `heartRate` → `heart_rate`, `walkingHeartRate` → `walking_hr`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar, pelo atalho |
+| Atividade | `stepCount` → `steps` | No ar pelo atalho; um dia guardado só como total, sem origem, soma iPhone e Watch até a exportação trazer as amostras dele |
+| Atividade | `distanceWalkingRunning` → `distance`, `flightsClimbed` → `flights`, `activeEnergyBurned` → `active_energy`, `basalEnergyBurned` → `basal_energy`, `exerciseTime` → `exercise_min`, `appleStandTime` → `stand_min`, `appleStandHours` → `stand_hours`, `mindfulSession` → `mindful_min` | No ar pelo atalho |
+| Atividade | `timeInDaylight` → `daylight_min` | No ar pela exportação do app Saúde |
+| Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | No ar pela exportação do app Saúde |
+| Coração | `heartRate` → `heart_rate`, `restingHeartRate` → `resting_hr`, `walkingHeartRate` → `walking_hr`, `heartRateVariability` → `hrv`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar pelo atalho |
 | Coração | `heartbeatSeries` (batimento a batimento) | Falta: o app Atalhos não lê; a exportação traz, e o servidor ainda não guarda ([#34](https://github.com/fcoalcantarajr/health-sync/issues/34)) |
-| Noite | sono → `sleep` | No ar, pelo atalho |
-| Noite | `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp` | No ar, pelo atalho |
-| Noite | `breathingDisturbances` → `breathing_disturbances` | Servidor pronto; entra pela exportação |
-| Corpo | `bodyMass` → `weight`, `bodyFatPercentage` → `body_fat`, `bodyMassIndex` → `bmi`, `leanBodyMass` → `lean_mass` | No ar, pelo atalho |
-| Audição | `environmentalAudioExposure` → `env_audio`, `headphoneAudioExposure` → `headphone_audio` | No ar, pelo atalho |
-| Audição | `environmentalSoundReduction` → `sound_reduction`, `environmentalAudioExposureEvent` → `noise_events` | Servidor pronto; entra pela exportação |
-| Mobilidade | `appleWalkingSteadiness` → `walking_steadiness`, `walkingAsymmetryPercentage` → `walking_asymmetry`, `walkingDoubleSupportPercentage` → `double_support`, `walkingSpeed` → `walking_speed`, `walkingStepLength` → `step_length`, `sixMinuteWalkTestDistance` → `six_minute_walk`, `stairAscentSpeed` → `stair_up_speed`, `stairDescentSpeed` → `stair_down_speed` | No ar, pelo atalho |
-| Mobilidade | `physicalEffort` → `physical_effort` | Servidor pronto; entra pela exportação |
-| Treinos | treinos → `workouts` | Servidor pronto; entra pela exportação |
+| Noite | sono → `sleep`, `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp` | No ar pelo atalho |
+| Noite | `breathingDisturbances` → `breathing_disturbances` | No ar pela exportação do app Saúde |
+| Corpo | `bodyMass` → `weight`, `bodyFatPercentage` → `body_fat`, `bodyMassIndex` → `bmi`, `leanBodyMass` → `lean_mass` | No ar pelo atalho |
+| Audição | `environmentalAudioExposure` → `env_audio`, `headphoneAudioExposure` → `headphone_audio` | No ar pelo atalho |
+| Audição | `environmentalSoundReduction` → `sound_reduction`, `environmentalAudioExposureEvent` → `noise_events` | No ar pela exportação do app Saúde |
+| Mobilidade | `appleWalkingSteadiness` → `walking_steadiness`, `walkingAsymmetryPercentage` → `walking_asymmetry`, `walkingDoubleSupportPercentage` → `double_support`, `walkingSpeed` → `walking_speed`, `walkingStepLength` → `step_length`, `sixMinuteWalkTestDistance` → `six_minute_walk`, `stairAscentSpeed` → `stair_up_speed`, `stairDescentSpeed` → `stair_down_speed` | No ar pelo atalho |
+| Mobilidade | `physicalEffort` → `physical_effort` | No ar pela exportação do app Saúde |
+| Treinos | treinos → `workouts` | No ar pela exportação do app Saúde |
 
 O health-sync também recebe `oxygen` (oxigênio no sangue), pelo atalho.
 
-Todos esses tipos também entram pela [exportação do app Saúde](historico.md), com os anos anteriores e com o que o app Atalhos não lê.
-
-Nenhuma das duas situações quer dizer "conferido". Passos, distância e lances de escada já foram comparados com o app Saúde (#29); os outros tipos ficam para a [#23](https://github.com/fcoalcantarajr/health-sync/issues/23).
+A exportação também traz os anos anteriores dos tipos que chegam pelo atalho.
 
 ## O que já foi feito
 
@@ -64,7 +66,7 @@ Nenhuma das duas situações quer dizer "conferido". Passos, distância e lances
 | [#6](https://github.com/fcoalcantarajr/health-sync/pull/6) | Até um ano por consulta, gravações seguras e deploy automático da `main` |
 | [#7](https://github.com/fcoalcantarajr/health-sync/pull/7), [#9](https://github.com/fcoalcantarajr/health-sync/pull/9), [#10](https://github.com/fcoalcantarajr/health-sync/pull/10) | Carga do histórico e os limites do iPhone em cada tipo |
 | [#8](https://github.com/fcoalcantarajr/health-sync/pull/8) | FC em repouso usa a leitura mais nova do dia, não a média das versões |
-| [#11](https://github.com/fcoalcantarajr/health-sync/pull/11) | Servidor pronto para todos os tipos acima, as quatro ferramentas que faltavam e a limpeza do que o Saúde juntou ou apagou |
+| [#11](https://github.com/fcoalcantarajr/health-sync/pull/11) | Todos os tipos da tabela acima no servidor, as quatro ferramentas que faltavam e a limpeza do que o Saúde juntou ou apagou |
 | [#25](https://github.com/fcoalcantarajr/health-sync/pull/25) | Média de som calculada pela energia, como se mede som |
 | [#26](https://github.com/fcoalcantarajr/health-sync/pull/26) | Metas de atividade no resumo do dia e da semana; leitura em unidade desconhecida fica fora da conta e é avisada |
 | [#27](https://github.com/fcoalcantarajr/health-sync/pull/27) | Gerador do atalho, que envia por grupos e só avisa quando algo falha; treinos em colunas no servidor |

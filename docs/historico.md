@@ -30,6 +30,8 @@ O atalho traz só as amostras mais novas de cada tipo, e cinco tipos ele nem con
 
 Se a conexão cair no meio, rode o mesmo comando de novo.
 
+O que só vem por aqui não chega sozinho: para dados novos, repita os passos com outra exportação.
+
 ## O que acontece com o que já está no servidor
 
 - **Nada duplica.** O servidor reconhece uma amostra pelo início, pelo fim e pela origem, e o importador manda os três como o atalho manda. Repetir a importação não muda nada.
