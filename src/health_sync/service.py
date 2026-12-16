@@ -11,7 +11,7 @@ Layout in the bucket (one JSON object per metric per local day):
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
 without double counting. Samples of one upload that share a key are all kept, the
-second under "<key>|2" and so on. Sleep and other nightly samples are filed under the night
+second under "<key>||2" and so on. Sleep and other nightly samples are filed under the night
 they ended (a sample ending at 18:00 or later belongs to the next day's night);
 reads regroup sleep into sessions so a session crossing 18:00 counts whole in the
 later night, as the Health app does.
@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
@@ -107,6 +108,11 @@ _STAGES = ("core", "deep", "rem")
 # The labels of an hour standing; any other label is an hour without. In Portuguese the iPhone
 # sends "Ficou em pé" or "Ocioso".
 _STOOD = frozenset({"stood", "ficou em pé", "em pé", "0"})
+
+
+def _first_copy(key: str) -> str:
+    """The key that samples alike in start, end and source share; see HealthService.ingest."""
+    return re.sub(r"\|\|\d+$", "", key)
 
 
 def sleep_stage(value: str) -> str:
@@ -479,7 +485,9 @@ class HealthService:
 
         With `run`, the first and last start of an unbroken upload, stored items that start
         strictly between them and are not in `items` go away: the iPhone replaced or
-        deleted them. The ends stay, since a search may stop among equal starts.
+        deleted them. The ends stay, since a search may stop among equal starts. So where the
+        upload has fewer samples of one key than are left here, it was cut between them and
+        cannot tell which it brought: the stored ones stay as they are.
         """
         current: dict[str, dict[str, Any]] = await self._get(key) or {}
         kept = current
@@ -490,6 +498,8 @@ class HealthService:
                 for k, v in current.items()
                 if k in items or not first < datetime.fromisoformat(v["start"]) < last
             }
+        cut = {_first_copy(k) for k in kept.keys() - items.keys()}
+        items = {k: v for k, v in items.items() if _first_copy(k) not in cut}
         merged = {**kept, **items}
         # Also when nothing changed: the upload that stored this may have died before it could
         # save the status, and sending it again must put that right.
@@ -571,11 +581,11 @@ class HealthService:
         for sample in payload.samples:
             day = self._day_of(sample.type, sample.start, sample.end)
             # A search brings each sample once, so two with the same key are two samples: the
-            # Watch sometimes records a walk twice, and the Health app counts both.
+            # Watch sometimes records a walk twice, and HealthKit counts both.
             key = sample.key()
             copies[sample.type, key] += 1
             if (n := copies[sample.type, key]) > 1:
-                key = f"{key}|{n}"
+                key = f"{key}||{n}"
             files[f"samples/{sample.type}/{day}.json"][key] = sample.model_dump(mode="json")
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()

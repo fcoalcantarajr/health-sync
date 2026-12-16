@@ -143,22 +143,46 @@ def test_one_source_alone_is_the_exact_sum(kind: str, source: str) -> None:
     assert total(kind, (source, 614, 617, 50)) == 50
 
 
-async def test_the_same_walk_recorded_twice_counts_twice(
-    service: HealthService, store: ReadLog, kind: Any
-) -> None:
-    # Alike to the last field, yet two samples in Health, and the app adds both.
-    walk = (WATCH, 601, 605, 100)
-    for _ in range(2):  # sending them again changes nothing
-        await upload(service, kind, walk, walk, (WATCH, 620, 621, 7), (IPHONE, 602, 603, 50))
-        assert await day_value(service, kind, DAY) == 207
-    assert (await service.samples(kind, DAY, DAY))["total"] == 4
+async def send(service: HealthService, kind: str, *items: Row) -> None:
+    """An unbroken upload, as the Shortcut and the import make them."""
+    payload = {"samples": rows(kind, *items), f"{kind}_complete": "true"}
+    await service.ingest(IngestPayload.model_validate(payload))
 
-    # Once Health drops one of them, the next unbroken upload does too.
-    left = rows(kind, (WATCH, 590, 591, 1), walk, (WATCH, 620, 621, 7))
-    await service.ingest(
-        IngestPayload.model_validate({"samples": left, f"{kind}_complete": "true"})
-    )
+
+BEFORE, AFTER = (WATCH, 590, 591, 1), (WATCH, 620, 621, 7)
+
+
+async def test_a_walk_recorded_twice_counts_twice(service: HealthService, kind: Any) -> None:
+    # Alike to the last field, yet two samples in Health, and HealthKit adds both.
+    walk = (WATCH, 601, 605, 100)
+    await send(service, kind, BEFORE, walk, AFTER)  # one, as stored before there were copies
     assert await day_value(service, kind, DAY) == 108
+    for _ in range(2):  # sending it again changes nothing
+        await send(service, kind, BEFORE, walk, walk, AFTER, (IPHONE, 602, 603, 50))
+        assert await day_value(service, kind, DAY) == 208
+    assert (await service.samples(kind, DAY, DAY))["total"] == 5
+    # Health dropped one of them, so the next unbroken upload does too.
+    await send(service, kind, BEFORE, walk, AFTER)
+    assert await day_value(service, kind, DAY) == 108
+
+
+@pytest.mark.parametrize("left", [(1,), (2,), (3,), (2, 1), (3, 2), (1, 3)])
+async def test_an_upload_cut_between_copies_changes_nothing(
+    service: HealthService, kind: Any, left: tuple[int, ...]
+) -> None:
+    copies = [(WATCH, 601, 605, value) for value in (1, 2, 3)]
+    await send(service, kind, BEFORE, *copies, AFTER)
+    # A search stops at its limit, here in the middle of the three. Nobody knows at which.
+    await send(service, kind, *[copies[i - 1] for i in left], AFTER)
+    assert await day_value(service, kind, DAY) == 14
+    await upload(service, kind, *[copies[i - 1] for i in left])  # nor without `_complete`
+    assert await day_value(service, kind, DAY) == 14
+
+
+async def test_a_copy_at_the_edge_still_takes_a_new_value(service: HealthService) -> None:
+    await upload(service, "distance", (WATCH, 601, 605, 0.1), (WATCH, 601, 605, 0.1))
+    await upload(service, "distance", (WATCH, 601, 605, 0.2), (WATCH, 601, 605, 0.3))
+    assert await day_value(service, "distance", DAY) == 0.5
 
 
 def test_decimals_are_cut_not_rounded() -> None:
