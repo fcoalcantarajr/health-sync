@@ -325,6 +325,21 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
     return DayStats(_round(average), _round(min(values)), _round(max(values)), len(values))
 
 
+def workout_heart(w: Workout, readings: list[Sample]) -> dict[str, float | None] | None:
+    """The average, lowest and highest heart rate of a workout, for every tool that shows it.
+
+    What Health keeps with the workout wins over the readings: it may have merged many minutes
+    of them into one, with their average, and then the peak is no longer there.
+    """
+    if own := w.heart_rate():
+        average, low, high = map(_round, own)
+        return {"average": average, "min": low, "max": high}
+    stats = day_stats(METRICS["heart_rate"], readings)
+    if stats is None:
+        return None
+    return {"average": stats.value, "min": stats.low, "max": stats.high}
+
+
 def stats_out(metric: Metric, stats: DayStats) -> dict[str, Any]:
     out: dict[str, Any] = {"value": stats.value, "unit": metric.unit}
     if stats.low is not None and stats.samples > 1:
@@ -755,7 +770,28 @@ class HealthService:
     def _local(self, moment: datetime) -> str:
         return moment.astimezone(self._tz).isoformat()
 
-    def _workout_out(self, w: Workout) -> dict[str, Any]:
+    async def _workout_readings(self, w: Workout) -> list[Sample]:
+        """The heart rate readings that start during a workout, in time order."""
+        days = _date_range(
+            w.start.astimezone(self._tz).date(), w.end.astimezone(self._tz).date(), limit=None
+        )
+        per_day = await _gather(self._samples("heart_rate", day) for day in days)
+        return sorted(
+            (
+                x
+                for day in per_day
+                for x in day
+                if w.start <= x.start <= w.end and METRICS["heart_rate"].knows(x.unit)
+            ),
+            key=lambda x: x.start,
+        )
+
+    async def _workout_out(
+        self, w: Workout, readings: list[Sample] | None = None
+    ) -> dict[str, Any]:
+        """A workout as the tools show it. Its readings are only fetched if they are needed."""
+        if readings is None:
+            readings = [] if w.heart_rate() else await self._workout_readings(w)
         return {
             "activity": w.activity,
             "start": self._local(w.start),
@@ -764,6 +800,7 @@ class HealthService:
             "energy_kcal": w.energy_kcal,
             "distance_km": w.distance_km,
             "source": w.source,
+            "heart_rate": workout_heart(w, readings),
         }
 
     async def daily_summary(self, day: date) -> dict[str, Any]:
@@ -789,7 +826,7 @@ class HealthService:
             "resting_hr_bpm": value("resting_hr"),
             "hrv_sdnn_ms": value("hrv"),
             "sleep": summarize_sleep(nights.get(day, []), self._tz),
-            "workouts": [self._workout_out(w) for w in await self._workouts(day)],
+            "workouts": await _gather(self._workout_out(w) for w in await self._workouts(day)),
             "metrics": metrics,
             **({"goals": goals} if goals else {}),
         }
@@ -808,38 +845,27 @@ class HealthService:
         return [w for found in await _gather(self._workouts(day) for day in days) for w in found]
 
     async def workouts(self, start: date, end: date) -> list[dict[str, Any]]:
-        return [self._workout_out(w) for w in await self._workouts_between(_date_range(start, end))]
+        workouts = await self._workouts_between(_date_range(start, end))
+        return await _gather(self._workout_out(w) for w in workouts)
 
     async def workout_heart_rate(self, start: date, end: date) -> list[dict[str, Any]]:
         workouts = await self._workouts_between(_date_range(start, end, limit=MAX_SAMPLE_DAYS))
         return await _gather(self._workout_heart_rate(w) for w in workouts)
 
     async def _workout_heart_rate(self, w: Workout) -> dict[str, Any]:
-        days = _date_range(
-            w.start.astimezone(self._tz).date(), w.end.astimezone(self._tz).date(), limit=None
-        )
-        per_day = await _gather(self._samples("heart_rate", day) for day in days)
-        readings = sorted(
-            (x for day in per_day for x in day if w.start <= x.start <= w.end),
-            key=lambda x: x.start,
-        )
-        metric = METRICS["heart_rate"]
-        readings = [x for x in readings if metric.knows(x.unit)]
-        stats = day_stats(metric, readings)
-        out = {**self._workout_out(w), "heart_rate": None}
-        if stats is None:
+        readings = await self._workout_readings(w)
+        out = await self._workout_out(w, readings)
+        if out["heart_rate"] is None:
             return out
+        metric = METRICS["heart_rate"]
         minutes = (w.end - w.start).total_seconds() / 60
         step = max(1, math.ceil(minutes / MAX_HR_POINTS))  # minutes per point
         points: dict[int, list[float]] = defaultdict(list)
         for x in readings:
             minute = int((x.start - w.start).total_seconds() // 60)
             points[minute // step * step].append(metric.convert(float(x.value), x.unit))
-        out["heart_rate"] = {
-            "average": stats.value,
-            "min": stats.low,
-            "max": stats.high,
-            "readings": stats.samples,
+        out["heart_rate"] |= {
+            "readings": len(readings),
             "minutes_per_point": step,
             "series": [{"minute": m, "bpm": _round(mean(v))} for m, v in sorted(points.items())],
         }
