@@ -11,6 +11,7 @@ import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import date, datetime
+from itertools import pairwise
 from typing import Annotated
 
 from pydantic import (
@@ -118,6 +119,46 @@ class Workout(BaseModel):
 
     def key(self) -> str:
         return f"{self.start.isoformat()}|{self.activity}|{self.source or ''}"
+
+
+class HeartbeatSeries(BaseModel):
+    """Every beat behind one HRV reading, the sample with the same start, end and source.
+
+    A beat is its time, in seconds after the start, and its bpm. HealthKit takes the bpm from
+    the beat that really came before, so it also tells where the recording lost some: see
+    service.beat_runs.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    start: datetime
+    end: datetime
+    source: str | None = None
+    beats: list[
+        tuple[
+            Annotated[float, Field(ge=0, allow_inf_nan=False)],
+            Annotated[float, Field(gt=0, allow_inf_nan=False)],
+        ]
+    ] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _check(self) -> HeartbeatSeries:
+        if self.start.tzinfo is None or self.end.tzinfo is None:
+            raise ValueError("start and end must carry a UTC offset")
+        if self.end < self.start:
+            raise ValueError("end is before start")
+        if any(later <= earlier for (earlier, _), (later, _) in pairwise(self.beats)):
+            raise ValueError("beats must be in time order")
+        last = self.beats[-1][0]
+        # The end comes without its fraction of a second.
+        if last > (self.end - self.start).total_seconds() + 1:
+            raise ValueError(
+                f"a beat at {last:g} s is after the end: count seconds after the start"
+            )
+        return self
+
+    def key(self) -> str:
+        return f"{self.start.isoformat()}|{self.end.isoformat()}|{self.source or ''}"
 
 
 COLUMN_FIELDS = ("start", "end", "value", "unit", "source")
@@ -360,6 +401,7 @@ class IngestPayload(ActivityGoals):
 
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
+    heartbeats: list[HeartbeatSeries] = Field(default_factory=list)
     complete: frozenset[str] = frozenset()
     # Goals of past days. The `goal_*` fields outside the list hold from today on.
     goals: list[DayGoals] = Field(default_factory=list)

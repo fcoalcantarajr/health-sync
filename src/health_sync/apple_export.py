@@ -105,7 +105,7 @@ GOALS = {
     "goal_exercise_min": "appleExerciseTimeGoal",
     "goal_stand_hours": "appleStandHoursGoal",
 }
-EVERYTHING = (*METRICS, "workouts", "goals")
+EVERYTHING = (*METRICS, "heartbeats", "workouts", "goals")
 
 _DOCTYPE = re.compile(rb"<!DOCTYPE[^\[>]*(?:\[.*?\]\s*)?>", re.DOTALL)
 # Start, end, source, value and unit. Big-endian, so that the packed rows sort by start.
@@ -152,6 +152,12 @@ def _timestamp(text: str) -> int:
     return int(datetime.fromisoformat(text[:19] + text[20:]).timestamp())
 
 
+def _clock(text: str) -> float:
+    """Seconds since midnight, or noon, of "08:00:01,20" or "8:00:01.20 AM"."""
+    hours, minutes, seconds = re.findall(r"\d+(?:[.,]\d+)?", text)[:3]
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds.replace(",", "."))
+
+
 @cache
 def _source(text: str) -> str:
     """A source as the Shortcut sends it: "Apple Watch" comes with a no-break space here."""
@@ -181,7 +187,7 @@ def _total(workout: ElementTree.Element, name: str) -> str:
 
 
 class Export:
-    """The samples, workouts and goals of an export, under the server's keys.
+    """What an export has for the server, under the server's keys.
 
     There may be millions, so each one is a few packed bytes and every text is kept once.
     """
@@ -204,8 +210,8 @@ class Export:
         self.workouts: list[dict[str, str]] = []  # the columns the server takes, one row each
         self.goals: dict[date, dict[str, float]] = {}
         self.ignored: Counter[str] = Counter()  # types the server does not have
+        self.heartbeats: list[tuple[int, bytes]] = []  # start and JSON of each series
         self.beats = 0
-        self.beat_series = 0
 
     def _midnight(self, day: date) -> float:
         return datetime(day.year, day.month, day.day, tzinfo=self.tz).timestamp()
@@ -224,7 +230,7 @@ class Export:
             elif element.tag == "ExportDate" and self._high == float("inf"):
                 # The day of the export is not over in it, and the Shortcut covers that day.
                 # A later one could even lose what the Watch had yet to hand to the iPhone.
-                # Workouts and goals go on: nothing else sends them.
+                # Heartbeats, workouts and goals go on: nothing else sends them.
                 exported = self._local(_timestamp(element.get("value", "")))
                 self._samples_high = self._midnight(exported.date())
 
@@ -265,11 +271,10 @@ class Export:
             self.ignored[element.get("type", "")] += 1
             return
         start, end = (_timestamp(element.get(x, "")) for x in ("startDate", "endDate"))
+        if kind == "hrv" and "heartbeats" in self._types and self._low <= start < self._high:
+            self._heartbeats(element, start, end)
         if kind not in self._types or not self._low <= start < self._samples_high:
             return
-        if (beats := element.find("HeartRateVariabilityMetadataList")) is not None:
-            self.beat_series += 1
-            self.beats += len(beats)
         metric, text = METRICS[kind], element.get("value", "")
         value, unit, source = 0.0, "", ""
         if metric.numeric:
@@ -282,6 +287,25 @@ class Export:
         # The Shortcut sends no source with a category, nor a value where only time counts.
         row = _ROW.pack(start, end, self._text(source), value, self._text(unit))
         self._rows[kind].append(row)
+
+    def _heartbeats(self, element: ElementTree.Element, start: int, end: int) -> None:
+        """The beats inside an HRV record, which older ones do not have."""
+        clock = _clock(element.get("startDate", "")[11:])
+        beats = [
+            # A beat has a time of day but no date, and it may be on a 12-hour clock. As the
+            # series lasts a minute or so, what is left of half a day is right in any case.
+            (round((_clock(x.get("time", "")) - clock) % (12 * 3600), 2), float(x.get("bpm", "")))
+            for x in element.iter("InstantaneousBeatsPerMinute")
+        ]
+        if beats:
+            series = {
+                "start": self._local(start).isoformat(),
+                "end": self._local(end).isoformat(),
+                "source": _source(element.get("sourceName", "")),
+                "beats": beats,
+            }
+            self.heartbeats.append((start, _json(series)))
+            self.beats += len(beats)
 
     def _text(self, text: str) -> int:
         return self._texts.setdefault(text, len(self._texts))
@@ -324,6 +348,10 @@ class Export:
                 for unit in sorted({unit for _, unit in found if unit})
             ]
             yield f"{kind:<24}{len(found):>9}  {first} to {last}  {', '.join(notes) or '-'}"
+        if self.heartbeats:
+            starts = [start for start, _ in self.heartbeats]
+            span = f"{self._local(min(starts)).date()} to {self._local(max(starts)).date()}"
+            yield f"{'heartbeats':<24}{len(self.heartbeats):>9}  {span}  {self.beats} beats"
         if self.workouts:
             days = sorted(x["start"][:10] for x in self.workouts)
             yield f"{'workouts':<24}{len(days):>9}  {days[0]} to {days[-1]}  -"
@@ -332,8 +360,6 @@ class Export:
             changes = sum(x != y for x, y in pairwise(rows))
             span = f"{min(self.goals)} to {max(self.goals)}"
             yield f"{'goals':<24}{len(rows):>9}  {span}  {changes} changes"
-        if self.beat_series:
-            yield f"beat to beat (not sent): {self.beats} beats in {self.beat_series} hrv samples"
         if self.ignored:
             names = ", ".join(f"{name} ({n})" for name, n in self.ignored.most_common())
             yield f"types the server does not have: {names}"
@@ -391,6 +417,8 @@ def bodies(
         for batch in batches(export.samples(kind), limit):
             body = b'{"samples":[%b],"%b_complete":"true"}' % (b",".join(batch), kind.encode())
             yield f"{kind}: {len(batch)} samples", body
+    for batch in batches(sorted(export.heartbeats), limit):
+        yield f"heartbeats: {len(batch)} series", b'{"heartbeats":[%b]}' % b",".join(batch)
     if export.workouts:
         yield f"workouts: {len(export.workouts)}", _json(workouts_body(export.workouts))
     if export.goals:
@@ -456,7 +484,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--types",
         type=_types,
         default=EVERYTHING,
-        help="keys of metrics.py, workouts or goals, separated by commas (default: all)",
+        help="keys of metrics.py, heartbeats, workouts or goals, with commas (default: all)",
     )
     parser.add_argument(
         "--dry-run", action="store_true", help="only show what would go, without sending it"

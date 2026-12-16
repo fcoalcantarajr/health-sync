@@ -35,7 +35,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | Servidor pronto; a origem é a exportação do app Saúde, porque o app Atalhos não lê metas |
 | Coração | `restingHeartRate` → `resting_hr`, `heartRateVariability` → `hrv` | No ar |
 | Coração | `heartRate` → `heart_rate`, `walkingHeartRate` → `walking_hr`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | Servidor pronto |
-| Coração | `heartbeatSeries` (batimento a batimento) | Falta; a confirmar se o app Atalhos consegue ler |
+| Coração | `heartbeatSeries` (batimento a batimento) → `heartbeats`, lido por `get_heartbeats` | Servidor pronto; a origem é a exportação do app Saúde, porque o app Atalhos não lê |
 | Noite | sono → `sleep` | No ar |
 | Noite | `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp`, `breathingDisturbances` → `breathing_disturbances` | Servidor pronto |
 | Corpo | `bodyMass` → `weight`, `bodyFatPercentage` → `body_fat`, `bodyMassIndex` → `bmi`, `leanBodyMass` → `lean_mass` | Servidor pronto |
