@@ -1,9 +1,10 @@
 """The Health data types this service knows, and how each one adds up per day.
 
 A metric has a short key, used in the upload columns, in the bucket layout and by the
-tools, and the type's English name in the Health app. The Shortcut stores that English
-name even when the iPhone is in Portuguese, so it must match exactly: a name the iPhone
-does not know imports without error and finds nothing.
+tools, and the name the Shortcuts app gives the type inside a shortcut. That name is in
+English even on an iPhone in Portuguese, and it is not always the Health app's: active energy
+is "Active Calories". It must match exactly, because a name Shortcuts does not know imports
+without error and stops the shortcut at the search. Shortcuts cannot read every type.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ MetricKey = Literal[
 @dataclass(frozen=True)
 class Metric:
     key: str
-    health_name: str
+    health_name: str | None  # in Shortcuts; None if it cannot read the type
     kind: Kind
     unit: str  # the unit the tools report
     label: str
@@ -126,13 +127,13 @@ _ALL = (
         "distance", "Walking + Running Distance", "sum", "km", "walking + running distance", _KM
     ),
     Metric("flights", "Flights Climbed", "sum", "count", "flights of stairs climbed", integer=True),
-    Metric("active_energy", "Active Energy", "sum", "kcal", "active energy burned", _ENERGY),
-    Metric("basal_energy", "Resting Energy", "sum", "kcal", "resting energy burned", _ENERGY),
-    Metric("exercise_min", "Exercise Minutes", "sum", "min", "Apple exercise minutes", _MIN),
-    Metric("stand_min", "Stand Minutes", "sum", "min", "minutes standing", _MIN),
-    Metric("stand_hours", "Stand Hours", "stand", "hours", "hours with at least 1 min standing"),
-    Metric("daylight_min", "Time In Daylight", "sum", "min", "time in daylight", _MIN),
-    Metric("mindful_min", "Mindful Minutes", "minutes", "min", "mindful minutes"),
+    Metric("active_energy", "Active Calories", "sum", "kcal", "active energy burned", _ENERGY),
+    Metric("basal_energy", "Resting Calories", "sum", "kcal", "resting energy burned", _ENERGY),
+    Metric("exercise_min", "Exercise Time", "sum", "min", "Apple exercise minutes", _MIN),
+    Metric("stand_min", "Stand Time", "sum", "min", "minutes standing", _MIN),
+    Metric("stand_hours", "Stand Hour", "stand", "hours", "hours with at least 1 min standing"),
+    Metric("daylight_min", None, "sum", "min", "time in daylight", _MIN),
+    Metric("mindful_min", "Mindful Session", "minutes", "min", "mindful minutes"),
     Metric("heart_rate", "Heart Rate", "mean", "bpm", "heart rate readings", _BPM),
     Metric(
         "resting_hr",
@@ -154,20 +155,20 @@ _ALL = (
     ),
     Metric("hrv", "Heart Rate Variability", "mean", "ms", "heart rate variability (SDNN)"),
     Metric("respiratory_rate", "Respiratory Rate", "mean", "breaths/min", "respiratory rate", _BPM),
-    Metric("oxygen", "Blood Oxygen", "mean", "%", "blood oxygen saturation", _PCT),
+    Metric("oxygen", "Oxygen Saturation", "mean", "%", "blood oxygen saturation", _PCT),
     Metric(
         "wrist_temp",
-        "Wrist Temperature",
+        "Sleep Wrist Temperature",
         "mean",
         "°C",
         "wrist temperature during sleep",
         _CELSIUS,
         nightly=True,
     ),
-    Metric("vo2max", "Cardio Fitness", "mean", "mL/kg/min", "cardio fitness (VO2 max)", _VO2),
+    Metric("vo2max", "VO2 Max", "mean", "mL/kg/min", "cardio fitness (VO2 max)", _VO2),
     Metric(
         "breathing_disturbances",
-        "Breathing Disturbances",
+        None,
         "mean",
         "count",
         "breathing disturbances during sleep",
@@ -179,7 +180,7 @@ _ALL = (
     Metric("lean_mass", "Lean Body Mass", "mean", "kg", "lean body mass", _KG),
     Metric(
         "env_audio",
-        "Environmental Sound Levels",
+        "Environmental Audio Exposure",
         "mean",
         "dBA",
         "environmental sound",
@@ -188,7 +189,7 @@ _ALL = (
     ),
     Metric(
         "sound_reduction",
-        "Environmental Sound Reduction",
+        None,
         "mean",
         "dBA",
         "sound reduction by headphones",
@@ -196,17 +197,17 @@ _ALL = (
     ),
     Metric(
         "headphone_audio",
-        "Headphone Audio Levels",
+        "Headphone Audio Exposure",
         "mean",
         "dBA",
         "headphone audio",
         _DB,
         equivalent_level=True,
     ),
-    Metric("noise_events", "Noise Notifications", "count", "count", "loud environment alerts"),
+    Metric("noise_events", None, "count", "count", "loud environment alerts"),
     Metric(
         "high_hr_events",
-        "High Heart Rate Notifications",
+        "High Heart Rate",
         "count",
         "count",
         "high heart rate alerts",
@@ -215,11 +216,11 @@ _ALL = (
     Metric("walking_asymmetry", "Walking Asymmetry", "mean", "%", "walking asymmetry", _PCT),
     Metric("double_support", "Double Support Time", "mean", "%", "double support time", _PCT),
     Metric("walking_speed", "Walking Speed", "mean", "km/h", "walking speed", _KMH),
-    Metric("step_length", "Walking Step Length", "mean", "cm", "walking step length", _CM),
+    Metric("step_length", "Step Length", "mean", "cm", "walking step length", _CM),
     Metric("six_minute_walk", "Six-Minute Walk", "mean", "m", "six-minute walk distance", _METERS),
     Metric("stair_up_speed", "Stair Speed: Up", "mean", "m/s", "stair ascent speed", _MPS),
     Metric("stair_down_speed", "Stair Speed: Down", "mean", "m/s", "stair descent speed", _MPS),
-    Metric("physical_effort", "Physical Effort", "mean", "MET", "physical effort", _MET),
+    Metric("physical_effort", None, "mean", "MET", "physical effort", _MET),
     Metric("sleep", "Sleep", "sleep", "min", "sleep", nightly=True),
 )
 METRICS: Mapping[str, Metric] = MappingProxyType({m.key: m for m in _ALL})

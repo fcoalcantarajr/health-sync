@@ -2,7 +2,7 @@
 
 Há dois jeitos de ter o atalho:
 
-- **Gerado**, com todos os tipos do Saúde: um comando monta o arquivo, e você só importa. É a próxima seção.
+- **Gerado**, com todos os tipos que o app Atalhos lê: um comando monta o arquivo, e você só importa. É a próxima seção.
 - **Montado à mão**, com poucos tipos: o [passo a passo](#passo-a-passo) lê os últimos 3 dias e faz um `POST /ingest` por métrica.
 
 Nos dois, cada campo vai como uma coluna de texto, uma linha por amostra. Assim o atalho não precisa de "Repetir com Cada", que leva minutos com algumas centenas de amostras.
@@ -15,7 +15,12 @@ Num Mac, na raiz do repositório:
 uv run python -m health_sync.shortcut --url https://<serviço> --out ~/Downloads
 ```
 
-O comando monta e assina o `Health Sync.shortcut`. Abra o arquivo no iPhone, cole o `INGEST_TOKEN` quando ele pedir e rode uma vez com o iPhone desbloqueado, escolhendo **Permitir Sempre** nos avisos de [privacidade](#2-privacidade). O token não fica no arquivo, só no atalho importado.
+O comando monta e assina dois arquivos:
+
+- **`Health Sync chave.shortcut`** guarda o `INGEST_TOKEN`. Importe uma vez só e cole o token quando o iPhone pedir. Não mude o nome dele: é por ele que o outro o encontra.
+- **`Health Sync.shortcut`** lê o Saúde e envia. Não tem segredo nem pergunta: pega o token com o primeiro. Numa versão nova, só este precisa ser importado de novo.
+
+Depois de importar, rode o `Health Sync` com o iPhone desbloqueado. Na primeira vez o iPhone pergunta se ele pode executar o outro atalho e se pode enviar cada tipo de dado: escolha **Permitir Sempre** ([privacidade](#2-privacidade)). Se a execução ficar parada logo depois de uma permissão, pare e rode de novo.
 
 **Deixe de fora os tipos que você não tem.** Uma busca vazia para o atalho inteiro. Escreva as chaves de [`metrics.py`](../src/health_sync/metrics.py), uma por linha, em `local/skip-types.txt`, ou aponte outro arquivo com `--skip-file`:
 
@@ -25,13 +30,13 @@ bmi
 vo2max
 ```
 
-O git ignora a pasta `local/` e os arquivos `.shortcut`, porque os dois mostram que dados a pessoa tem. Se uma busca vier vazia mesmo assim, o aviso do iPhone traz o nome do tipo em inglês: ponha a chave dele na lista, gere e importe de novo.
+O git ignora a pasta `local/` e os arquivos `.shortcut`, porque os dois mostram que dados a pessoa tem. Se uma busca vier vazia mesmo assim, o aviso do iPhone traz o nome do tipo em inglês: ponha a chave dele na lista, gere e importe de novo. Os tipos que o Atalhos não lê já ficam de fora sozinhos; a [tabela](#tipos-e-formatos-esperados) diz quais são.
 
 O que o atalho faz:
 
-- De cada tipo, busca as amostras mais novas dos últimos 10 anos, até 1.500. Um tipo raro traz a última leitura, mesmo antiga; um com centenas por dia traz só os últimos dias. Se a busca de um tipo travar o iPhone, dê a ele um limite menor em `LIMITS`, no gerador.
-- Faz um envio por grupo de tipos. Se o servidor recusar um grupo, os outros seguem.
-- Se tudo deu certo, não mostra nada. Se algum envio foi recusado, mostra um aviso só, no fim, com os tipos que faltaram. Nesse caso a sincronização não conta como completa, e a próxima execução tenta tudo outra vez.
+- De cada tipo, busca as amostras mais novas. Cada um tem a sua janela de dias e o seu limite de amostras, em `GROUPS`, no gerador. Um tipo medido de vez em quando procura até 10 anos para trás, e a última leitura vem mesmo que seja antiga. Um tipo medido o tempo todo procura só uma ou duas semanas, e o limite cobre uns três dias.
+- Faz um envio por grupo de tipos, com até 2.500 amostras. Vêm primeiro os grupos em que é mais difícil uma busca voltar vazia, porque ela impede tudo o que vem depois. Se o servidor recusar um grupo, os outros seguem.
+- Se tudo deu certo, não mostra nada. Se algum envio foi recusado, mostra um aviso só, no fim, com os tipos que faltaram. Nesse caso a sincronização não conta como completa, e a próxima execução tenta tudo outra vez. Sem token, avisa e para antes de ler qualquer dado.
 - No fim, informa a própria versão (`VERSION`, no gerador), que aparece em `get_health_overview`. O atalho importado não se atualiza sozinho: toda mudança no gerador pede uma versão nova e outra importação.
 
 ## Formato que o servidor espera
@@ -158,19 +163,24 @@ Limites: cada `POST` aceita até 5 MB e cada consulta MCP cobre até 366 dias.
 
 Um atalho gerado com `plistlib` é importado mesmo quando está errado. Estes erros já aconteceram:
 
-- **Nome do tipo:** o plist guarda o nome em inglês do app Saúde (`Active Energy`, `Walking + Running Distance`, `Cardio Fitness`), mesmo com o iPhone em português. Está confirmado para os quatro tipos do atalho atual; os outros nomes ainda não passaram por um envio real. A lista está no Mac, em `/System/Library/Frameworks/HealthKit.framework/Versions/A/Resources/`, nos arquivos `Localizable-*.loctable`.
+- **Nome do tipo:** o plist guarda o nome que o app Atalhos usa por dentro, em inglês mesmo com o iPhone em português. Nem sempre é o nome do app Saúde: energia ativa é `Active Calories`, e preparo cardiorrespiratório é `VO2 Max`. Um nome que o Atalhos não conhece é importado sem erro, e a busca para tudo. A [tabela](#tipos-e-formatos-esperados) traz os nomes certos, e o app Atalhos do Mac tem a mesma lista, no binário do ActionKit.
+- **Tipos que não existem no Atalhos:** exposição à luz do dia, distúrbios respiratórios, redução de som, notificações de ruído e esforço físico. Também não há ação para ler treinos, metas de atividade nem batimento a batimento.
+- **O limite não deixa a busca rápida; a janela, sim.** O iPhone lê a janela inteira antes de cortar no limite. Dez anos de passos levaram mais de 20 segundos, mesmo para trazer 75 amostras.
+- **Amostras demais numa ação só** param o atalho com "Houve um problema ao executar o atalho". Um envio com pouco mais de 2.500 passou; juntar dezenas de milhares, não.
+- **Sono, horas em pé, atenção plena e alertas cardíacos** vêm sem unidade e sem origem. Atenção plena e alertas vêm também sem valor, e o gerador não manda essa coluna.
 - **Sem data, sete dias:** uma busca sem filtro de data procura só nos últimos 7 dias. Escreva sempre o período.
-- **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. O aviso é o mesmo para nome errado, falta de permissão e falta de amostra no período. Por isso o atalho gerado busca as amostras mais novas de 10 anos, em vez dos últimos dias, e deixa de fora os tipos da lista local.
+- **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. O aviso é o mesmo para nome errado, falta de permissão e falta de amostra no período. Por isso a janela de cada tipo é a maior que ainda fica rápida, e os tipos da lista local ficam de fora.
 - **"Se" com a entrada do atalho vazia:** dá "Escolha um valor para cada parâmetro nesta ação". Passe a entrada por uma ação **Texto** antes de testar.
 - **"Tem qualquer valor" num texto vazio é verdadeiro.** Para saber se há conteúdo, teste com "contém". Já uma variável que nunca recebeu nada conta como vazia.
-- **Atalho que roda outro:** no Mac, a execução ficou parada esperando uma confirmação que aparece fora do app Atalhos. Numa automação isso pode travar tudo, então prefira um atalho só.
+- **Atalho que roda outro:** no iPhone funciona pelo nome e devolve texto, se o atalho chamado terminar com a ação **Parar e Gerar Saída** (`output`). O iPhone pergunta uma vez se pode; até alguém responder, uma automação pode ficar parada ali. No Mac, a confirmação aparece fora do app Atalhos.
+- **Permissão dada no meio da execução** às vezes deixa a busca parada. Pare e rode de novo.
 - **Assinar às vezes falha na primeira tentativa.** Repita o `shortcuts sign`.
 
 Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "Nome"`. As ações do Saúde não funcionam no Mac, e a pergunta de acesso à rede aparece fora do app Atalhos. Para testar sem importar nada, `tests/test_shortcut.py` executa as ações geradas contra o servidor, com dados inventados.
 
 ## Segurança do token
-- O atalho preenchido contém o `INGEST_TOKEN`: não compartilhe nem exporte. Quem tiver o token pode gravar ou sobrescrever dados.
-- Se vazar, gere outro no Railway (variável `INGEST_TOKEN`), espere o redeploy e cole o novo no atalho.
+- O atalho que guarda o `INGEST_TOKEN` (o `Health Sync chave` ou o montado à mão) não deve ser compartilhado nem exportado. Quem tiver o token pode gravar ou sobrescrever dados.
+- Se vazar, gere outro no Railway (variável `INGEST_TOKEN`), espere o redeploy e troque o texto nesse atalho.
 - O `INGEST_TOKEN` não abre o `/mcp`, e vice-versa.
 
 ## Problemas comuns
@@ -185,7 +195,7 @@ Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "No
 
 ## Tipos e formatos esperados
 
-Use a chave no JSON e o nome em inglês no arquivo do atalho. Os nomes em português ajudam a localizar a opção no aparelho e podem variar com o iOS. O catálogo descreve o contrato do servidor. A presença de uma linha não garante que o Atalhos ofereça aquela busca.
+Use a chave no JSON e o nome em inglês no arquivo do atalho: é o nome interno do app Atalhos, que nem sempre é o do app Saúde. "Não existe" quer dizer que o Atalhos não lê aquele tipo, embora o servidor o aceite. Os nomes em português ajudam a localizar a opção no aparelho e podem variar com o iOS.
 
 Os exemplos são fictícios. A unidade é a da consulta. O iPhone usa o nome que o HealthKit dá a ela, e o servidor reconhece os dois: `Cal` na energia, `count/min` nas frequências, `dBASPL` no som, `degC` na temperatura, `km/hr` na velocidade de caminhada, `mL/min·kg` no preparo cardiorrespiratório, `kcal/hr·kg` no esforço físico e `count` no índice de massa corporal. Num iPhone de outra região pode vir outra unidade, como `mi` ou `lb`, e o servidor converte. Percentuais vão de 0 a 100: `0,5` é meio por cento. Para eventos, o servidor conta registros. Para atenção plena, calcula o intervalo entre início e fim.
 
@@ -194,38 +204,38 @@ Os exemplos são fictícios. A unidade é a da consulta. O iPhone usa o nome que
 | `steps` | Steps | Passos | 120 | count |
 | `distance` | Walking + Running Distance | Distância a Pé + Correndo | 0,7 | km |
 | `flights` | Flights Climbed | Lances de Escada | 2 | count |
-| `active_energy` | Active Energy | Energia Ativa | 15,2 | kcal |
-| `basal_energy` | Resting Energy | Energia de Repouso | 42 | kcal |
-| `exercise_min` | Exercise Minutes | Minutos de Exercício | 10 | min |
-| `stand_min` | Stand Minutes | Minutos em Pé | 4 | min |
-| `stand_hours` | Stand Hours | Horas em Pé | Ficou em pé ou Ocioso | hours |
-| `daylight_min` | Time In Daylight | Tempo de Exposição à Luz do Sol | 30 | min |
-| `mindful_min` | Mindful Minutes | Minutos de Atenção Plena | intervalo de 5 min | min |
+| `active_energy` | Active Calories | Energia Ativa | 15,2 | kcal |
+| `basal_energy` | Resting Calories | Energia de Repouso | 42 | kcal |
+| `exercise_min` | Exercise Time | Minutos de Exercício | 10 | min |
+| `stand_min` | Stand Time | Minutos em Pé | 4 | min |
+| `stand_hours` | Stand Hour | Horas em Pé | Ficou em pé ou Ocioso | hours |
+| `daylight_min` | não existe | Tempo de Exposição à Luz do Sol | 30 | min |
+| `mindful_min` | Mindful Session | Minutos de Atenção Plena | intervalo de 5 min | min |
 | `heart_rate` | Heart Rate | Frequência Cardíaca | 90 | bpm |
 | `resting_hr` | Resting Heart Rate | Frequência Cardíaca Média em Repouso | 61 | bpm |
 | `walking_hr` | Walking Heart Rate Average | Frequência Cardíaca Média em Caminhada | 98 | bpm |
 | `hrv` | Heart Rate Variability | Variabilidade de frequência cardíaca | 43,2 | ms |
 | `respiratory_rate` | Respiratory Rate | Frequência Respiratória | 15 | breaths/min |
-| `oxygen` | Blood Oxygen | Oxigênio no Sangue | 97 | % |
-| `wrist_temp` | Wrist Temperature | Temperatura do Pulso | 35,3 | °C |
-| `vo2max` | Cardio Fitness | Preparo Cardiorrespiratório | 36,4 | mL/kg/min |
-| `breathing_disturbances` | Breathing Disturbances | Distúrbios Respiratórios | 2 | count |
+| `oxygen` | Oxygen Saturation | Oxigênio no Sangue | 97 | % |
+| `wrist_temp` | Sleep Wrist Temperature | Temperatura do Pulso | 35,3 | °C |
+| `vo2max` | VO2 Max | Preparo Cardiorrespiratório | 36,4 | mL/kg/min |
+| `breathing_disturbances` | não existe | Distúrbios Respiratórios | 2 | count |
 | `weight` | Weight | Peso | 70,2 | kg |
 | `body_fat` | Body Fat Percentage | Percentual de Gordura Corporal | 22,5 | % |
 | `bmi` | Body Mass Index | Índice de Massa Corporal | 23,4 | kg/m2 |
 | `lean_mass` | Lean Body Mass | Massa Corporal Magra | 54 | kg |
-| `env_audio` | Environmental Sound Levels | Níveis de Som Ambiental | 63 | dBA |
-| `sound_reduction` | Environmental Sound Reduction | Redução de som ambiente | 8 | dBA |
-| `headphone_audio` | Headphone Audio Levels | Níveis dos Fones de Ouvido | 70 | dBA |
-| `noise_events` | Noise Notifications | Notificações de Ruído | um evento | count |
-| `high_hr_events` | High Heart Rate Notifications | Notificações de Frequência Cardíaca Alta | um evento | count |
+| `env_audio` | Environmental Audio Exposure | Níveis de Som Ambiental | 63 | dBA |
+| `sound_reduction` | não existe | Redução de som ambiente | 8 | dBA |
+| `headphone_audio` | Headphone Audio Exposure | Níveis dos Fones de Ouvido | 70 | dBA |
+| `noise_events` | não existe | Notificações de Ruído | um evento | count |
+| `high_hr_events` | High Heart Rate | Notificações de Frequência Cardíaca Alta | um evento | count |
 | `walking_steadiness` | Walking Steadiness | Estabilidade ao Caminhar | 92 | % |
 | `walking_asymmetry` | Walking Asymmetry | Assimetria ao Caminhar | 3,5 | % |
 | `double_support` | Double Support Time | Tempo de Apoio Duplo | 25 | % |
 | `walking_speed` | Walking Speed | Velocidade de Caminhada | 4,7 | km/h |
-| `step_length` | Walking Step Length | Comprimento do Passo ao Caminhar | 68 | cm |
+| `step_length` | Step Length | Comprimento do Passo ao Caminhar | 68 | cm |
 | `six_minute_walk` | Six-Minute Walk | Caminhada de Seis Minutos | 485 | m |
 | `stair_up_speed` | Stair Speed: Up | Velocidade em Escadas: Subida | 0,5 | m/s |
 | `stair_down_speed` | Stair Speed: Down | Velocidade em Escadas: Descida | 0,6 | m/s |
-| `physical_effort` | Physical Effort | Esforço Físico | 4,2 | MET |
+| `physical_effort` | não existe | Esforço Físico | 4,2 | MET |
 | `sleep` | Sleep | Sono | Essencial, Profundo, REM, Sem Dormir ou Na Cama | min |
