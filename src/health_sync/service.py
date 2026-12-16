@@ -9,7 +9,8 @@ Layout in the bucket (one JSON object per metric per local day):
                                        plus the imported days; see GoalHistory
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
-without double counting. Sleep and other nightly samples are filed under the night
+without double counting. Samples of one upload that share a key are all kept, the
+second under "<key>|2" and so on. Sleep and other nightly samples are filed under the night
 they ended (a sample ending at 18:00 or later belongs to the next day's night);
 reads regroup sleep into sessions so a session crossing 18:00 counts whole in the
 later night, as the Health app does.
@@ -552,11 +553,16 @@ class HealthService:
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
         now = datetime.now(self._tz)
         files: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        copies: Counter[tuple[str, str]] = Counter()
         for sample in payload.samples:
             day = self._day_of(sample.type, sample.start, sample.end)
-            files[f"samples/{sample.type}/{day}.json"][sample.key()] = sample.model_dump(
-                mode="json"
-            )
+            # A search brings each sample once, so two with the same key are two samples: the
+            # Watch sometimes records a walk twice, and the Health app counts both.
+            key = sample.key()
+            copies[sample.type, key] += 1
+            if (n := copies[sample.type, key]) > 1:
+                key = f"{key}|{n}"
+            files[f"samples/{sample.type}/{day}.json"][key] = sample.model_dump(mode="json")
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()
             files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
@@ -706,10 +712,10 @@ class HealthService:
         edges of the range are seen whole.
         """
         days = _date_range(first - timedelta(days=1), last + timedelta(days=1), limit=None)
-        unique: dict[str, Sample] = {}
+        unique: dict[tuple[str, float | str], Sample] = {}
         for samples in await _gather(self._samples("sleep", day) for day in days):
             for sample in samples:
-                unique[sample.key()] = sample
+                unique[sample.key(), sample.value] = sample
         nights: dict[date, list[Sample]] = defaultdict(list)
         for session in sleep_sessions(unique.values()):
             night = night_of(max(x.end for x in session), self._tz)

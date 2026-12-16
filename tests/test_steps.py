@@ -143,6 +143,24 @@ def test_one_source_alone_is_the_exact_sum(kind: str, source: str) -> None:
     assert total(kind, (source, 614, 617, 50)) == 50
 
 
+async def test_the_same_walk_recorded_twice_counts_twice(
+    service: HealthService, store: ReadLog, kind: Any
+) -> None:
+    # Alike to the last field, yet two samples in Health, and the app adds both.
+    walk = (WATCH, 601, 605, 100)
+    for _ in range(2):  # sending them again changes nothing
+        await upload(service, kind, walk, walk, (WATCH, 620, 621, 7), (IPHONE, 602, 603, 50))
+        assert await day_value(service, kind, DAY) == 207
+    assert (await service.samples(kind, DAY, DAY))["total"] == 4
+
+    # Once Health drops one of them, the next unbroken upload does too.
+    left = rows(kind, (WATCH, 590, 591, 1), walk, (WATCH, 620, 621, 7))
+    await service.ingest(
+        IngestPayload.model_validate({"samples": left, f"{kind}_complete": "true"})
+    )
+    assert await day_value(service, kind, DAY) == 108
+
+
 def test_decimals_are_cut_not_rounded() -> None:
     # As the Health app shows them. Splitting a sample is what leaves a fraction in a count.
     items = [(WATCH, 601, 602, 10), (IPHONE, 610, 620, 91)]

@@ -160,11 +160,11 @@ def test_the_other_categories() -> None:
         assert (sample["value"], sample["source"]) == ("", None)
 
 
-def test_samples_are_sorted_and_one_per_key() -> None:
+def test_samples_go_by_start_and_none_is_dropped() -> None:
     export = export_of(
         record("steps", "14 09:00:00", "20", "count"),
         record("steps", "14 08:00:00", "10", "count"),
-        record("steps", "14 08:00:00", "10", "count"),  # the same record twice
+        record("steps", "14 08:00:00", "10", "count"),  # the Watch recorded the walk twice
         record("steps", "14 08:00:00", "7", "count", source="iPhone"),
         # in bed on the iPhone and asleep on the Watch, at the same time: no source tells them
         record("sleep", "14 01:00:00", "HKCategoryValueSleepAnalysisAsleepREM"),
@@ -173,11 +173,25 @@ def test_samples_are_sorted_and_one_per_key() -> None:
     found = [(x["start"][11:13], x["source"], x["value"]) for x in sent(export, "steps")]
     assert sorted(found) == [
         ("08", "Apple Watch de Fulano", 10.0),
+        ("08", "Apple Watch de Fulano", 10.0),
         ("08", "iPhone", 7.0),
         ("09", "Apple Watch de Fulano", 20.0),
     ]
     assert found[-1][0] == "09"
-    assert [x["value"] for x in sent(export, "sleep")] == ["REM"]
+    assert sorted(x["value"] for x in sent(export, "sleep")) == ["Na Cama", "REM"]
+
+
+@pytest.mark.parametrize("limit", [4_000_000, 500])
+async def test_a_walk_recorded_twice_counts_twice(service: HealthService, limit: int) -> None:
+    # Also when an upload ends between the two, as happens with the small limit.
+    twice = [record("steps", "13 08:00:00", "10", "count", "13 08:05:00")] * 2
+    others = [record("steps", f"{d} 08:00:00", "1", "count") for d in (11, 12, 14)]
+    export = export_of(*others, *twice)
+    sizes = [len(json.loads(body)["samples"]) for _, body in bodies(export, limit)]
+    assert (len(sizes) > 1) == (limit == 500)
+    await load(service, export, limit)
+    assert (await service.daily_summary(date(2026, 12, 13)))["steps"] == 20
+    assert await load(service, export, limit) == 0
 
 
 def test_only_the_days_and_types_asked_for() -> None:
