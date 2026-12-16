@@ -659,12 +659,16 @@ class HealthService:
         crosses midnight. For that the day before is read too: one more bucket call, made
         for types that merge sources, even if no new sample starts today.
         """
-        if not _merges(metric, samples) or day == date.min:
+        # `day_stats` leaves unreadable units out, so they have no say in how the day is counted.
+        readable = [x for x in samples if metric.knows(x.unit)]
+        if not _merges(metric, readable) or day == date.min:
             return samples
         start = datetime(day.year, day.month, day.day, tzinfo=self._tz)
-        eve = await self._samples(metric.key, day - timedelta(days=1))
-        crossing = [x for x in eve if x.source and x.end > start]
-        return [_part(x, start, start + timedelta(days=1)) for x in (*crossing, *samples)]
+        before = await self._samples(metric.key, day - timedelta(days=1))
+        eve = [x for x in before if metric.knows(x.unit)]
+        # A day before that does not merge has counted its last sample whole already.
+        crossing = [x for x in eve if x.end > start] if _merges(metric, eve) else []
+        return [_part(x, start, start + timedelta(days=1)) for x in (*crossing, *readable)]
 
     async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
         """The stats of each day in `span` that has data, reading only days on file."""

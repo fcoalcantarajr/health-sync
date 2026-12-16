@@ -193,3 +193,26 @@ async def test_midnight_tail_without_new_samples(service: HealthService, kind: A
     assert await day_value(service, kind, DAY) == 60
     assert (await service.trend(kind, DAY, 1))["series"][0]["value"] == 60
     assert (await service.weekly_summary(DAY))[0]["metrics"][kind]["total"] == 100
+
+
+@pytest.mark.parametrize("stray_day", [EVE, DAY])
+async def test_unreadable_unit_does_not_undo_the_midnight_split(
+    service: HealthService, stray_day: date
+) -> None:
+    # A reading nobody can convert is left out of the day. Without a source, it must not make
+    # the day look like an old daily total either, on whichever side of midnight it falls.
+    walk, late = rows("distance", (WATCH, -4, 6, 1), (IPHONE, 10, 11, 0.5))
+    stray = rows("distance", (None, 600, 601, 9))[0] | {"unit": "furlong"}
+    if stray_day == EVE:
+        stray |= {k: (minute(m - 1440)).isoformat() for k, m in (("start", 600), ("end", 601))}
+    payload = {"samples": [walk, late, stray]}
+    await service.ingest(IngestPayload.model_validate(payload))
+    days = {x["date"]: x["value"] for x in (await service.trend("distance", DAY, 2))["series"]}
+    assert days == {EVE.isoformat(): 0.4, DAY.isoformat(): 0.6}
+    assert await day_value(service, "distance", DAY) == 0.6
+
+
+async def test_day_before_that_stays_whole_lends_nothing(service: HealthService, kind: Any) -> None:
+    await upload(service, kind, (None, -1000, -900, 80), (WATCH, -4, 6, 100), (WATCH, 601, 606, 50))
+    days = {x["date"]: x["value"] for x in (await service.trend(kind, DAY, 2))["series"]}
+    assert days == {EVE.isoformat(): 180, DAY.isoformat(): 50}
