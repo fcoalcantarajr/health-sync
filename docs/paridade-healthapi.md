@@ -27,7 +27,7 @@ Para saber até que dia há dado de cada tipo e de treinos, veja a cobertura em 
 | `get_samples` | No ar |
 | `get_latest` | No ar |
 | `get_sleep` | No ar |
-| `get_workouts` | No ar; os treinos chegam pela exportação |
+| `get_workouts` | No ar, com atividade, horário, duração, energia e distância; os treinos chegam pela exportação |
 | `get_workout_heart_rate` | No ar; a FC chega pelo atalho e os treinos, pela exportação |
 
 ### Tipos de dado
@@ -40,7 +40,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Atividade | `distanceWalkingRunning` → `distance`, `flightsClimbed` → `flights`, `activeEnergyBurned` → `active_energy`, `basalEnergyBurned` → `basal_energy`, `exerciseTime` → `exercise_min`, `appleStandTime` → `stand_min`, `appleStandHours` → `stand_hours`, `mindfulSession` → `mindful_min` | No ar pelo atalho |
 | Atividade | `timeInDaylight` → `daylight_min` | No ar pela exportação do app Saúde |
 | Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | No ar pela exportação do app Saúde |
-| Coração | `heartRate` → `heart_rate`, `restingHeartRate` → `resting_hr`, `walkingHeartRate` → `walking_hr`, `heartRateVariability` → `hrv`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar pelo atalho |
+| Coração | `heartRate` → `heart_rate`, `restingHeartRate` → `resting_hr`, `walkingHeartRate` → `walking_hr`, `heartRateVariability` → `hrv`, `oxygenSaturation` → `oxygen`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar pelo atalho |
 | Coração | `heartbeatSeries` (batimento a batimento) | Falta: o app Atalhos não lê; a exportação traz, e o servidor ainda não guarda ([#34](https://github.com/fcoalcantarajr/health-sync/issues/34)) |
 | Noite | sono → `sleep`, `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp` | No ar pelo atalho |
 | Noite | `breathingDisturbances` → `breathing_disturbances` | No ar pela exportação do app Saúde |
@@ -50,8 +50,10 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Mobilidade | `appleWalkingSteadiness` → `walking_steadiness`, `walkingAsymmetryPercentage` → `walking_asymmetry`, `walkingDoubleSupportPercentage` → `double_support`, `walkingSpeed` → `walking_speed`, `walkingStepLength` → `step_length`, `sixMinuteWalkTestDistance` → `six_minute_walk`, `stairAscentSpeed` → `stair_up_speed`, `stairDescentSpeed` → `stair_down_speed` | No ar pelo atalho |
 | Mobilidade | `physicalEffort` → `physical_effort` | No ar pela exportação do app Saúde |
 | Treinos | treinos → `workouts` | No ar pela exportação do app Saúde |
+| Treinos | rota, altitude, ritmo, potência, cadência, clima e queda da FC depois do fim | Falta; nenhuma issue cobre |
+| Outros | alimentação e água, pressão arterial, sintomas, estado de espírito, medicamentos, ciclo menstrual, eletrocardiograma e os demais tipos do Saúde que o HealthAPI aceita e não estão acima | Falta; nenhuma issue cobre |
 
-O health-sync também recebe `oxygen` (oxigênio no sangue), pelo atalho.
+Se as duas últimas linhas entram no escopo ou ficam como limite, quem decide é o dono, na #23.
 
 A exportação também traz os anos anteriores dos tipos que chegam pelo atalho.
 
