@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from health_sync.app import Settings, build_app
 from health_sync.metrics import METRICS
 from health_sync.models import IngestPayload
-from health_sync.service import HealthService
+from health_sync.service import HealthService, beat_runs
 from health_sync.store import MemoryStore
 
 TZ = ZoneInfo("America/Fortaleza")
@@ -97,6 +97,53 @@ async def test_one_object_a_day_and_resending_writes_nothing(
     assert [x["beats"] for x in out["series"]] == [1, 5]
 
 
+async def test_a_series_is_one_reading_so_another_source_is_another_series(
+    service: HealthService,
+) -> None:
+    start = series()["start"]
+    watch, other, instant = series(), series(source="Other"), series(end=start, beats=[[0, 60]])
+    await upload(service, watch, other, instant, samples=[reading(watch, 43.2)])
+    assert await upload(service, instant, other, watch) == 0  # in any order
+    out = await service.heartbeats(date(2026, 12, 14), date(2026, 12, 14))
+    assert [(x["end"] == start, x["source"], x["hrv_sdnn_ms"]) for x in out["series"]] == [
+        (True, "Watch", None),
+        (False, "Watch", 43.2),
+        (False, "Other", None),
+    ]
+
+
+async def test_a_series_across_midnight_stays_with_its_reading(service: HealthService) -> None:
+    start, end = "2026-12-14T23:59:30-03:00", "2026-12-15T00:00:30-03:00"
+    late = series(start=start, end=end, beats=[[29, 60], [30, 60], [60, 2]])
+    await upload(service, late, samples=[reading(late, 43.2)])
+    for day, found in ((14, [43.2]), (15, [])):
+        out = await service.heartbeats(date(2026, 12, day), date(2026, 12, day))
+        assert [x["hrv_sdnn_ms"] for x in out["series"]] == found
+        assert out["total"] == len(found)  # a day without series is an empty answer
+
+
+async def test_an_hrv_total_of_the_day_or_in_another_unit_is_not_the_reading(
+    service: HealthService,
+) -> None:
+    old = {
+        "type": "hrv",
+        "start": "2026-12-14T00:00:00-03:00",
+        "end": "2026-12-14T23:59:00-03:00",
+        "value": 50,
+        "daily_aggregate": True,
+    }
+    await upload(service, samples=[old])
+    sent = series()
+    samples = [reading(sent, 43.2)]
+    # On the first day of an unbroken upload the total stays and the readings do not enter.
+    await upload(service, sent, samples=samples, hrv_complete="true")
+    day = date(2026, 12, 14)
+    assert (await service.samples("hrv", day, day))["total"] == 1
+    assert [x["hrv_sdnn_ms"] for x in (await service.heartbeats(day, day))["series"]] == [None]
+    await upload(service, samples=[{**samples[0], "value": 0.0432, "unit": "s"}])
+    assert [x["hrv_sdnn_ms"] for x in (await service.heartbeats(day, day))["series"]] == [None]
+
+
 async def test_they_are_not_one_more_metric(service: HealthService) -> None:
     assert (await service.overview())["heartbeats"] is None
     await upload(service, series(12), series(14))
@@ -116,10 +163,16 @@ async def test_they_are_not_one_more_metric(service: HealthService) -> None:
         ({"start": "2026-12-14T03:00:00"}, "must carry a UTC offset"),
         ({"end": "2026-12-14T02:00:00-03:00"}, "end is before start"),
         ({"beats": []}, "at least 1 item"),
-        ({"beats": [[2, 60], [1, 60]]}, "in time order"),
-        ({"beats": [[1, 60], [61.1, 60]]}, "61.1 s is after the end.*seconds after the start"),
-        ({"beats": [[-1, 60]]}, "greater than or equal to 0"),
-        ({"beats": [[1, 0]]}, "greater than 0"),
+        ({"beats": [[2, 60], [1.5, 60]]}, "in time order.* 1.5 s comes after the one at 2 s"),
+        ({"beats": [[1, 60], [1, 60]]}, "in time order"),
+        ({"beats": [[1, 60], [61, 60]]}, "61 s is after the end.*seconds after the start"),
+        ({"beats": [[1, 60], [-1, 60]]}, r"beats\.1\.0\n.*greater than or equal to 0"),
+        ({"beats": [[1, 60], [2, 0]]}, r"beats\.1\.1\n.*greater than 0"),
+        ({"beats": [[1, 60], [2, "x"]]}, r"beats\.1\.1\n.*valid number"),
+        ({"beats": [[1, 60], [2, "60"]]}, r"beats\.1\.1\n.*valid number"),
+        ({"beats": [[1, 60], [2, True]]}, r"beats\.1\.1\n.*valid number"),
+        ({"beats": [[1, 60], [2, float("nan")]]}, r"beats\.1\.1\n.*finite number"),
+        ({"beats": [[1, 60], [float("inf"), 60]]}, r"beats\.1\.0\n.*finite number"),
         ({"beats": [[1]]}, "Field required"),
         ({"beats": ["1"]}, "valid tuple"),
     ],
@@ -127,8 +180,16 @@ async def test_they_are_not_one_more_metric(service: HealthService) -> None:
 def test_a_bad_series_is_refused(change: dict[str, Any], message: str) -> None:
     with pytest.raises(ValidationError, match=message):
         IngestPayload.model_validate({"heartbeats": [series(**change)]})
-    # the end has no fraction of a second, and the last beat may fall within it
-    assert IngestPayload.model_validate({"heartbeats": [series(beats=[[60.99, 60]])]})
+
+
+def test_a_beat_may_fall_on_the_start_and_on_the_end() -> None:
+    # The end has no fraction of a second, and the last beat may fall within it.
+    sent = [series(beats=[[0, 60], [60, 60], [60.99, 60]])]
+    assert len(IngestPayload.model_validate({"heartbeats": sent}).heartbeats[0].beats) == 3
+
+
+def test_a_pulse_too_slow_to_exist_does_not_break_the_reading() -> None:
+    assert beat_runs([(1, 1e-320), (2, 60)]) == [{"first_beat_s": 1, "intervals_ms": [1000]}]
 
 
 async def test_few_days_and_few_series_at_a_time(service: HealthService) -> None:

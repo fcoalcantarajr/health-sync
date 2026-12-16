@@ -134,10 +134,11 @@ class HeartbeatSeries(BaseModel):
     start: datetime
     end: datetime
     source: str | None = None
+    # Strict, or a stray `true` would be a beat of 1 bpm.
     beats: list[
         tuple[
-            Annotated[float, Field(ge=0, allow_inf_nan=False)],
-            Annotated[float, Field(gt=0, allow_inf_nan=False)],
+            Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)],
+            Annotated[float, Field(gt=0, allow_inf_nan=False, strict=True)],
         ]
     ] = Field(min_length=1)
 
@@ -147,11 +148,15 @@ class HeartbeatSeries(BaseModel):
             raise ValueError("start and end must carry a UTC offset")
         if self.end < self.start:
             raise ValueError("end is before start")
-        if any(later <= earlier for (earlier, _), (later, _) in pairwise(self.beats)):
-            raise ValueError("beats must be in time order")
+        for (earlier, _), (later, _) in pairwise(self.beats):
+            if later <= earlier:
+                raise ValueError(
+                    f"beats must be in time order: the one at {later:g} s comes after the one "
+                    f"at {earlier:g} s"
+                )
         last = self.beats[-1][0]
-        # The end comes without its fraction of a second.
-        if last > (self.end - self.start).total_seconds() + 1:
+        # The end comes without its fraction of a second, which is always less than one.
+        if last >= (self.end - self.start).total_seconds() + 1:
             raise ValueError(
                 f"a beat at {last:g} s is after the end: count seconds after the start"
             )

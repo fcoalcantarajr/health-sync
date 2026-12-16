@@ -1037,9 +1037,14 @@ class HealthService:
         days = _date_range(start, end, limit=MAX_HEARTBEAT_DAYS)
         stored = await _gather(self._get(f"heartbeats/{day}.json") for day in days)
         found = [HeartbeatSeries.model_validate(x) for day in stored for x in (day or {}).values()]
-        found.sort(key=lambda x: x.start)
+        found.sort(key=lambda x: (x.start, x.end))
         readings = await _gather(self._samples("hrv", day) for day in days)
-        hrv = {(x.start, x.end): round(float(x.value), 1) for day in readings for x in day}
+        hrv = {
+            (x.start, x.end, x.source or ""): round(float(x.value), 1)
+            for day in readings
+            for x in day
+            if METRICS["hrv"].knows(x.unit)  # it only knows ms
+        }
         return {
             "total": len(found),
             "limit": limit,
@@ -1049,7 +1054,7 @@ class HealthService:
                     "start": self._local(x.start),
                     "end": self._local(x.end),
                     "source": x.source,
-                    "hrv_sdnn_ms": hrv.get((x.start, x.end)),
+                    "hrv_sdnn_ms": hrv.get((x.start, x.end, x.source or "")),
                     "beats": len(x.beats),
                     "runs": beat_runs(x.beats),
                 }
@@ -1068,7 +1073,7 @@ def beat_runs(beats: Iterable[tuple[float, float]]) -> list[dict[str, Any]]:
     runs: list[dict[str, Any]] = []
     previous = -math.inf
     for time, bpm in beats:
-        if time - previous > 1.5 * 60 / bpm:
+        if not runs or time - previous > 1.5 * 60 / bpm:
             runs.append({"first_beat_s": time, "intervals_ms": []})
         else:
             runs[-1]["intervals_ms"].append(round((time - previous) * 1000))
