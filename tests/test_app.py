@@ -204,6 +204,20 @@ def test_goals_go_from_the_upload_to_the_daily_summary(client: TestClient) -> No
     }
 
 
+def test_listed_goals_reach_the_day_they_are_about(client: TestClient) -> None:
+    row = {"date": "2026-07-05", "goal_active_energy": 500, "goal_exercise_min": 30}
+    bad = client.post("/ingest", json={"goals": [row, {"date": "x"}]}, headers=_auth(INGEST))
+    assert (bad.status_code, bad.json()["details"][0]["loc"]) == (422, ["goals", 1, "date"])
+    assert client.post("/ingest", json={"goals": [row]}, headers=_auth(INGEST)).status_code == 200
+    call = rpc("tools/call", {"name": "get_daily_summary", "arguments": {"date": "2026-07-05"}})
+    answer = client.post("/mcp", content=call, headers={**MCP_HEADERS, **_auth(MCP)}).json()
+    goals = answer["result"]["structuredContent"]["goals"]
+    assert {key: x["goal"] for key, x in goals.items()} == {
+        "active_energy": 500,
+        "exercise_min": 30,
+    }
+
+
 def test_settings_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("INGEST_TOKEN", raising=False)
     monkeypatch.delenv("MCP_TOKEN", raising=False)
