@@ -392,6 +392,46 @@ def test_heartbeats_can_go_alone_and_include_the_day_of_the_export() -> None:
     assert sent[0]["beats"] == [[1.2, 60.0]]
 
 
+def test_heartbeats_keep_to_the_days_asked_for_and_count_once() -> None:
+    def hrv(day: int, *times: str) -> str:
+        return record("hrv", f"{day} 08:00:00", "40", "ms", f"{day} 08:01:00", inner=beats(*times))
+
+    elements = [hrv(day, "08:00:01,20", "08:00:02,20") for day in (11, 12, 12, 13)]
+    day = date(2026, 12, 12)
+    export = export_of(*elements, types=("heartbeats",), since=day, until=day)
+    (line,) = export.describe()
+    assert line.split() == ["heartbeats", "1", "2026-12-12", "to", "2026-12-12", "2", "beats"]
+    assert [what for what, _ in bodies(export)] == ["heartbeats: 1 series"]
+    older = export_of(record("hrv", "14 08:00:00", "40", "ms"), types=("heartbeats",))
+    assert (list(older.describe()), list(bodies(older))) == ([], [])
+
+
+async def test_heartbeats_split_in_uploads_mirror_the_export(
+    service: HealthService, store: MemoryStore
+) -> None:
+    def export(*days: int) -> Export:
+        listed = beats("08:00:01,20", "08:00:02,20")
+        times = [(f"{d} 08:00:00", f"{d} 08:01:00") for d in days]
+        records = [record("hrv", start, "40", "ms", end, inner=listed) for start, end in times]
+        return export_of(*records, types=("heartbeats",))
+
+    def stored() -> dict[str, str]:
+        return {k: v for k, v in store.objects.items() if not k.startswith("meta/")}
+
+    days = range(11, 19)
+    sizes = [len(body) for _, body in bodies(export(*days), 600)]
+    assert len(sizes) > 2 and max(sizes) < 700
+    await load(service, export(*days), 600)
+    before = stored()
+    assert [k[-7:-5] for k in before] == [str(d) for d in days]
+    assert await load(service, export(*reversed(days)), 600) == 0
+    assert stored() == before
+    # What Health deleted goes away here too, wherever the uploads split.
+    for gone in days[1:-1]:
+        await load(service, export(*(d for d in days if d != gone)), 600)
+        assert before.keys() - stored().keys() == {f"heartbeats/2026-12-{gone}.json"}
+
+
 def test_workouts_and_goals_keep_to_the_days_and_types_asked_for() -> None:
     elements = [
         *[workout("Running", f"{d} 06:00:00", f"{d} 07:00:00") for d in (11, 12, 13)],

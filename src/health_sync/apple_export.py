@@ -210,8 +210,8 @@ class Export:
         self.workouts: list[dict[str, str]] = []  # the columns the server takes, one row each
         self.goals: dict[date, dict[str, float]] = {}
         self.ignored: Counter[str] = Counter()  # types the server does not have
-        self.heartbeats: list[tuple[int, bytes]] = []  # start and JSON of each series
-        self.beats = 0
+        # How many beats and the JSON of each series, by start, end and source.
+        self.heartbeats: dict[tuple[int, int, str], tuple[int, bytes]] = {}
 
     def _midnight(self, day: date) -> float:
         return datetime(day.year, day.month, day.day, tzinfo=self.tz).timestamp()
@@ -298,14 +298,18 @@ class Export:
             for x in element.iter("InstantaneousBeatsPerMinute")
         ]
         if beats:
+            source = _source(element.get("sourceName", ""))
             series = {
                 "start": self._local(start).isoformat(),
                 "end": self._local(end).isoformat(),
-                "source": _source(element.get("sourceName", "")),
+                "source": source or None,
                 "beats": beats,
             }
-            self.heartbeats.append((start, _json(series)))
-            self.beats += len(beats)
+            # The same reading twice goes once, and the same one whatever the order in the file.
+            key = (start, end, source)
+            self.heartbeats[key] = max(
+                self.heartbeats.get(key, (0, b"")), (len(beats), _json(series))
+            )
 
     def _text(self, text: str) -> int:
         return self._texts.setdefault(text, len(self._texts))
@@ -349,9 +353,9 @@ class Export:
             ]
             yield f"{kind:<24}{len(found):>9}  {first} to {last}  {', '.join(notes) or '-'}"
         if self.heartbeats:
-            starts = [start for start, _ in self.heartbeats]
-            span = f"{self._local(min(starts)).date()} to {self._local(max(starts)).date()}"
-            yield f"{'heartbeats':<24}{len(self.heartbeats):>9}  {span}  {self.beats} beats"
+            first, last = (self._local(x(self.heartbeats)[0]).date() for x in (min, max))
+            beats = sum(count for count, _ in self.heartbeats.values())
+            yield f"{'heartbeats':<24}{len(self.heartbeats):>9}  {first} to {last}  {beats} beats"
         if self.workouts:
             days = sorted(x["start"][:10] for x in self.workouts)
             yield f"{'workouts':<24}{len(days):>9}  {days[0]} to {days[-1]}  -"
@@ -417,8 +421,10 @@ def bodies(
         for batch in batches(export.samples(kind), limit):
             body = b'{"samples":[%b],"%b_complete":"true"}' % (b",".join(batch), kind.encode())
             yield f"{kind}: {len(batch)} samples", body
-    for batch in batches(sorted(export.heartbeats), limit):
-        yield f"heartbeats: {len(batch)} series", b'{"heartbeats":[%b]}' % b",".join(batch)
+    series = ((key[0], body) for key, (_, body) in sorted(export.heartbeats.items()))
+    for batch in batches(series, limit):
+        body = b'{"heartbeats":[%b],"heartbeats_complete":"true"}' % b",".join(batch)
+        yield f"heartbeats: {len(batch)} series", body
     if export.workouts:
         yield f"workouts: {len(export.workouts)}", _json(workouts_body(export.workouts))
     if export.goals:

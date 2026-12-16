@@ -144,6 +144,23 @@ async def test_an_hrv_total_of_the_day_or_in_another_unit_is_not_the_reading(
     assert [x["hrv_sdnn_ms"] for x in (await service.heartbeats(day, day))["series"]] == [None]
 
 
+async def test_an_unbroken_upload_clears_what_health_no_longer_has(
+    service: HealthService,
+) -> None:
+    sent = [series(day) for day in (11, 12, 13, 14)]
+    await upload(service, *sent, samples=[reading(x, 40) for x in sent])
+    # HRV readings alone say nothing about the beats: the Shortcut sends only the readings.
+    kept = [sent[0], sent[2], sent[3]]
+    await upload(service, samples=[reading(x, 40) for x in kept], hrv_complete="true")
+    first, last = date(2026, 12, 11), date(2026, 12, 14)
+    out = await service.heartbeats(first, last)
+    assert [x["hrv_sdnn_ms"] for x in out["series"]] == [40, None, 40, 40]
+    # The one from the 12th is gone; the ends stay, as in any other type.
+    assert await upload(service, sent[0], sent[2], heartbeats_complete="true") == 1
+    out = await service.heartbeats(first, last)
+    assert [x["start"][8:10] for x in out["series"]] == ["11", "13", "14"]
+
+
 async def test_they_are_not_one_more_metric(service: HealthService) -> None:
     assert (await service.overview())["heartbeats"] is None
     await upload(service, series(12), series(14))

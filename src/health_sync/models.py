@@ -216,6 +216,7 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
 
 
 WORKOUT = "workout"  # the column prefix of workouts, as a metric's key is for samples
+HEARTBEATS = "heartbeats"
 WORKOUT_FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source")
 _WORKOUT_REQUIRED = ("start", "end", "activity")
 
@@ -336,9 +337,9 @@ def columns_to_workouts(data: dict[str, object]) -> list[dict[str, object]]:
 
 
 def complete_types(data: dict[str, object]) -> frozenset[str]:
-    """Types sent with `<type>_complete` set to true. Workouts count as one more type."""
+    """Types sent with `<type>_complete` set to true. Workouts and heartbeats count as types."""
     found = set()
-    for kind in (*METRICS, WORKOUT):
+    for kind in (*METRICS, WORKOUT, HEARTBEATS):
         raw = str(data.get(f"{kind}_complete") or "").strip().lower()
         if raw not in ("", "true", "false"):
             raise ValueError(f"{kind}_complete must be true or false")

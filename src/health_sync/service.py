@@ -29,7 +29,14 @@ from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from health_sync.metrics import METRICS, Metric, MetricKey
-from health_sync.models import WORKOUT, HeartbeatSeries, IngestPayload, Sample, Workout
+from health_sync.models import (
+    HEARTBEATS,
+    WORKOUT,
+    HeartbeatSeries,
+    IngestPayload,
+    Sample,
+    Workout,
+)
 from health_sync.store import IO_CONCURRENCY, Store
 
 MAX_RANGE_DAYS = 366
@@ -498,16 +505,20 @@ class HealthService:
     async def _runs(self, payload: IngestPayload) -> dict[str, tuple[datetime, datetime]]:
         """Each object an unbroken upload covers, with the run's first and last start."""
         runs: dict[str, tuple[datetime, datetime]] = {}
+        others = {
+            WORKOUT: ("workouts/", [x.start for x in payload.workouts]),
+            HEARTBEATS: ("heartbeats/", [x.start for x in payload.heartbeats]),
+        }
         for kind in payload.complete:
-            if kind == WORKOUT:
-                if payload.workouts:
-                    starts = [w.start for w in payload.workouts]
+            if kind in others:
+                prefix, starts = others[kind]
+                if starts:
                     first, last = min(starts), max(starts)
                     low = first.astimezone(self._tz).date()
                     high = last.astimezone(self._tz).date()
-                    for day in _days_on_file(await self._list("workouts/")):
+                    for day in _days_on_file(await self._list(prefix)):
                         if low <= day <= high:
-                            runs[f"workouts/{day}.json"] = (first, last)
+                            runs[f"{prefix}{day}.json"] = (first, last)
                 continue
             sent = [x for x in payload.samples if x.type == kind]
             if not sent:
