@@ -77,6 +77,7 @@ class Metric:
     versioned: bool = False  # the Watch rewrites the day's reading; only the newest counts
     equivalent_level: bool = False  # decibels are logarithmic: average their energy over time
     nightly: bool = False  # measured during sleep: belongs to the night it ended, like sleep
+    merge_sources: bool = False  # iPhone and Watch both record it: count one at a time
 
     @property
     def numeric(self) -> bool:
@@ -122,11 +123,25 @@ _BMI = {"count": 1.0}
 _MET = {"kcal/hr·kg": 1.0}
 
 _ALL = (
-    Metric("steps", "Steps", "sum", "count", "steps", integer=True),
+    Metric("steps", "Steps", "sum", "count", "steps", integer=True, merge_sources=True),
     Metric(
-        "distance", "Walking + Running Distance", "sum", "km", "walking + running distance", _KM
+        "distance",
+        "Walking + Running Distance",
+        "sum",
+        "km",
+        "walking + running distance",
+        _KM,
+        merge_sources=True,
     ),
-    Metric("flights", "Flights Climbed", "sum", "count", "flights of stairs climbed", integer=True),
+    Metric(
+        "flights",
+        "Flights Climbed",
+        "sum",
+        "count",
+        "flights of stairs climbed",
+        integer=True,
+        merge_sources=True,
+    ),
     Metric("active_energy", "Active Calories", "sum", "kcal", "active energy burned", _ENERGY),
     Metric("basal_energy", "Resting Calories", "sum", "kcal", "resting energy burned", _ENERGY),
     Metric("exercise_min", "Exercise Time", "sum", "min", "Apple exercise minutes", _MIN),
