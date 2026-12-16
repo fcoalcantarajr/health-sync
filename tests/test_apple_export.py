@@ -1,0 +1,428 @@
+"""The importer of the Health app's export. Every record here is made up."""
+
+import json
+import zipfile
+from collections.abc import Iterator
+from datetime import date
+from io import BytesIO
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from health_sync import apple_export
+from health_sync.apple_export import IDENTIFIERS, Export, batches, bodies, main
+from health_sync.metrics import METRICS
+from health_sync.models import IngestPayload
+from health_sync.service import HealthService, sleep_stage, stood
+from health_sync.store import MemoryStore
+
+TZ = ZoneInfo("America/Fortaleza")
+WATCH = "Apple\N{NO-BREAK SPACE}Watch de Fulano"
+
+# Cut in the middle of a declaration, as some iOS versions wrote it, and with an entity.
+DOCTYPE = """<!DOCTYPE HealthData [
+<!-- HealthKit Export Version: 17 -->
+<!ENTITY secret SYSTEM "file:///etc/passwd">
+<!ATTLIST Record
+  type CDATA #REQUIRED
+  unit CDATA
+]>"""
+
+
+def record(
+    key: str, start: str, value: str = "", unit: str = "", end: str = "", inner: str = "", **other
+) -> str:
+    """One `<Record>`. Times are "14 08:00:00", in December 2026."""
+    attributes = {
+        "type": IDENTIFIERS.get(key, key),
+        "sourceName": other.pop("source", WATCH),
+        "unit": unit,
+        "creationDate": "2026-12-15 09:00:00 -0300",
+        "startDate": f"2026-12-{start} -0300",
+        "endDate": f"2026-12-{end or start} -0300",
+        "value": value,
+        **other,
+    }
+    text = " ".join(f'{name}="{x}"' for name, x in attributes.items() if x)
+    return f"<Record {text}>{inner}</Record>"
+
+
+def document(*elements: str, exported: str = "2026-12-20 10:00:00 -0300") -> BytesIO:
+    body = "\n ".join(elements)
+    return BytesIO(
+        f'<?xml version="1.0" encoding="UTF-8"?>\n{DOCTYPE}\n<HealthData locale="pt_BR">\n'
+        f' <ExportDate value="{exported}"/>\n <Me HKCharacteristicTypeIdentifierBloodType="x"/>\n'
+        f" {body}\n</HealthData>\n".encode()
+    )
+
+
+def export_of(*elements: str, **options: Any) -> Export:
+    export = Export(TZ, **options)
+    export.read(document(*elements))
+    return export
+
+
+def sent(export: Export, kind: str) -> list[dict[str, Any]]:
+    return [json.loads(sample) for _, sample in export.samples(kind)]
+
+
+@pytest.fixture
+def store() -> MemoryStore:
+    return MemoryStore()
+
+
+@pytest.fixture
+def service(store: MemoryStore) -> HealthService:
+    return HealthService(store, TZ)
+
+
+async def load(service: HealthService, export: Export, limit: int = 4_000_000) -> int:
+    """Send it all to a server in memory. Returns how many days changed."""
+    changed = 0
+    for _, body in bodies(export, limit):
+        result = await service.ingest(IngestPayload.model_validate_json(body))
+        changed += result["objects_written"]
+    return changed
+
+
+# ---- what a record becomes -------------------------------------------------------
+
+
+def test_every_type_has_one_identifier() -> None:
+    assert len(set(IDENTIFIERS.values())) == len(METRICS)
+    for key, identifier in IDENTIFIERS.items():
+        prefix = "HKQuantity" if METRICS[key].numeric else "HKCategory"
+        assert identifier.startswith(f"{prefix}TypeIdentifier"), key
+
+
+def test_a_sample_goes_as_the_shortcut_sends_it() -> None:
+    export = export_of(record("heart_rate", "14 08:00:00", "61.5", "count/min", "14 08:00:05"))
+    assert sent(export, "heart_rate") == [
+        {
+            "type": "heart_rate",
+            "start": "2026-12-14T08:00:00-03:00",
+            "end": "2026-12-14T08:00:05-03:00",
+            "value": 61.5,
+            "unit": "count/min",
+            "source": "Apple Watch de Fulano",  # with plain spaces
+        }
+    ]
+
+
+def test_times_come_out_in_the_local_zone_wherever_the_export_was_made() -> None:
+    abroad = record("hrv", "14 08:00:00", "40", "ms").replace("-0300", "+0100")
+    assert sent(export_of(abroad), "hrv")[0]["start"] == "2026-12-14T04:00:00-03:00"
+
+
+@pytest.mark.parametrize(
+    ("kind", "fraction", "percent"),
+    [("oxygen", "0.97", 97.0), ("double_support", "0.28", 28.0), ("walking_asymmetry", "0", 0.0)],
+)
+def test_percentages_leave_as_0_to_100(kind: str, fraction: str, percent: float) -> None:
+    (sample,) = sent(export_of(record(kind, "14 08:00:00", fraction, "%")), kind)
+    assert (sample["value"], sample["unit"]) == (percent, "%")
+
+
+@pytest.mark.parametrize(
+    ("value", "label", "stage"),
+    [
+        ("InBed", "Na Cama", "in_bed"),
+        ("Asleep", "Dormindo", "asleep"),
+        ("AsleepUnspecified", "Dormindo", "asleep"),
+        ("Awake", "Sem Dormir", "awake"),
+        ("AsleepCore", "Essencial", "core"),
+        ("AsleepDeep", "Profundo", "deep"),
+        ("AsleepREM", "REM", "rem"),
+    ],
+)
+def test_sleep_stages_go_by_the_iphone_label_and_without_source(
+    value: str, label: str, stage: str
+) -> None:
+    asleep = record("sleep", "14 01:00:00", f"HKCategoryValueSleepAnalysis{value}")
+    (sample,) = sent(export_of(asleep), "sleep")
+    assert (sample["value"], sample["source"], sample["unit"]) == (label, None, None)
+    assert sleep_stage(label) == stage
+
+
+def test_the_other_categories() -> None:
+    export = export_of(
+        record("stand_hours", "14 08:00:00", "HKCategoryValueAppleStandHourStood"),
+        record("stand_hours", "14 09:00:00", "HKCategoryValueAppleStandHourIdle"),
+        record("mindful_min", "14 08:00:00", end="14 08:10:00"),
+        record("high_hr_events", "14 08:00:00", "HKCategoryValueNotApplicable"),
+    )
+    assert [stood(x["value"]) for x in sent(export, "stand_hours")] == [True, False]
+    for kind in ("mindful_min", "high_hr_events"):
+        (sample,) = sent(export, kind)
+        assert (sample["value"], sample["source"]) == ("", None)
+
+
+def test_samples_are_sorted_and_one_per_key() -> None:
+    export = export_of(
+        record("steps", "14 09:00:00", "20", "count"),
+        record("steps", "14 08:00:00", "10", "count"),
+        record("steps", "14 08:00:00", "10", "count"),  # the same record twice
+        record("steps", "14 08:00:00", "7", "count", source="iPhone"),
+        # in bed on the iPhone and asleep on the Watch, at the same time: no source tells them
+        record("sleep", "14 01:00:00", "HKCategoryValueSleepAnalysisAsleepREM"),
+        record("sleep", "14 01:00:00", "HKCategoryValueSleepAnalysisInBed"),
+    )
+    found = [(x["start"][11:13], x["source"], x["value"]) for x in sent(export, "steps")]
+    assert sorted(found) == [
+        ("08", "Apple Watch de Fulano", 10.0),
+        ("08", "iPhone", 7.0),
+        ("09", "Apple Watch de Fulano", 20.0),
+    ]
+    assert found[-1][0] == "09"
+    assert [x["value"] for x in sent(export, "sleep")] == ["REM"]
+
+
+def test_only_the_days_and_types_asked_for() -> None:
+    days = [record("steps", f"{d} 23:59:59", "1", "count") for d in (11, 12, 13, 14)]
+    export = export_of(
+        *days,
+        record("hrv", "12 08:00:00", "40", "ms"),
+        since=date(2026, 12, 12),
+        until=date(2026, 12, 13),
+        types=("steps",),
+    )
+    assert export.kinds() == ["steps"]
+    assert [x["start"][8:10] for x in sent(export, "steps")] == ["12", "13"]
+
+
+def test_the_day_of_the_export_is_left_to_the_shortcut() -> None:
+    steps = [record("steps", f"{d} 08:00:00", "1", "count") for d in (19, 20)]
+    assert [x["start"][8:10] for x in sent(export_of(*steps), "steps")] == ["19"]
+    asked = export_of(*steps, until=date(2026, 12, 20))
+    assert len(sent(asked, "steps")) == 2
+
+
+def test_only_records_of_their_own_count() -> None:
+    # What is inside a correlation or a workout shows up again, or is not a reading of the day.
+    inside = record("steps", "14 08:00:00", "10", "count")
+    export = export_of(
+        f'<Correlation type="x" startDate="" endDate="">{inside}</Correlation>',
+        record("HKQuantityTypeIdentifierHeight", "14 08:00:00", "170", "cm"),
+    )
+    assert export.kinds() == []
+    assert export.ignored == {"HKQuantityTypeIdentifierHeight": 1}
+
+
+def test_entities_are_never_resolved() -> None:
+    with pytest.raises(SyntaxError, match="undefined entity"):  # ParseError is one
+        export_of(record("steps", "14 08:00:00", "1", "&secret;"))
+
+
+# ---- uploads ---------------------------------------------------------------------
+
+
+def test_each_upload_goes_back_to_the_last_two_starts() -> None:
+    samples = [(start, b"x" * 9) for start in (1, 2, 2, 3, 4, 5)]
+    starts = []
+    for batch in batches(iter([(s, b"%d" % s + b"x" * 8) for s, _ in samples]), limit=40):
+        starts.append([int(x[:1]) for x in batch])
+    assert starts == [[1, 2, 2, 3], [2, 2, 3, 4], [3, 4, 5]]
+
+
+def test_batches_always_move_on() -> None:
+    equal = [(1, b"%d" % i) for i in range(5)]  # nothing to go back to
+    assert [x for b in batches(iter(equal), limit=1) for x in b] == [x for _, x in equal]
+    assert list(batches(iter([]))) == []
+
+
+async def test_importing_again_changes_nothing(service: HealthService, store: MemoryStore) -> None:
+    records = [
+        *[record("steps", f"{d} 08:00:00", str(d), "count", f"{d} 08:05:00") for d in (11, 12, 13)],
+        *[record("hrv", f"{d} 03:00:00", "40.1234", "ms") for d in (11, 12, 13)],
+        record("sleep", "12 23:00:00", "HKCategoryValueSleepAnalysisAsleepCore", "", "13 06:00:00"),
+    ]
+    assert await load(service, export_of(*records)) == 7
+    before = {k: v for k, v in store.objects.items() if not k.startswith("meta/")}
+    assert await load(service, export_of(*reversed(records))) == 0
+    assert await load(service, export_of(*records), limit=400) == 0
+    assert {k: v for k, v in store.objects.items() if not k.startswith("meta/")} == before
+    assert (await service.overview())["status"].get("last_full_sync_at") is None
+
+
+async def test_what_the_shortcut_sent_is_not_duplicated(service: HealthService) -> None:
+    times = "2026-12-12T08:00:00-03:00\n2026-12-13T08:00:00-03:00\n2026-12-14T08:00:00-03:00"
+    columns = {
+        **{f"steps_{f}": times for f in ("start", "end")},
+        "steps_value": "1.204\n80\n95",
+        "steps_unit": "count\ncount\ncount",
+        "steps_source": "\n".join(["Apple Watch de Fulano"] * 3),
+        **{f"sleep_{f}": times for f in ("start", "end")},
+        "sleep_value": "Essencial\nREM\nNa Cama",
+    }
+    await service.ingest(IngestPayload.model_validate(columns))
+    asleep = "HKCategoryValueSleepAnalysis"
+    export = export_of(
+        record("steps", "12 08:00:00", "1204", "count"),
+        record("steps", "13 08:00:00", "80", "count"),
+        record("steps", "14 08:00:00", "95", "count"),
+        record("sleep", "12 08:00:00", f"{asleep}AsleepCore"),
+        record("sleep", "13 08:00:00", f"{asleep}AsleepREM"),
+        record("sleep", "14 08:00:00", f"{asleep}InBed"),
+    )
+    assert await load(service, export) == 0  # the same samples, to the last field
+    found = await service.samples("steps", date(2026, 12, 12), date(2026, 12, 14))
+    assert found["total"] == 3
+
+
+@pytest.mark.parametrize("limit", [4_000_000, 700])
+async def test_old_daily_totals_give_way_to_the_samples(service: HealthService, limit: int) -> None:
+    # A history load left one total a day, without source. The first day of the import cannot
+    # tell if its morning is missing, so there the server keeps the total.
+    totals = [
+        {
+            "type": "steps",
+            "start": f"2026-12-{d}T00:00:00-03:00",
+            "end": f"2026-12-{d}T23:59:00-03:00",
+            "value": 1000,
+            "daily_aggregate": True,
+        }
+        for d in range(10, 15)
+    ]
+    await service.ingest(IngestPayload.model_validate({"samples": totals}))
+    hours = [
+        record("steps", f"{d} {h:02}:00:00", "10", "count") for d in range(10, 15) for h in (8, 12)
+    ]
+    export = export_of(*hours)
+    assert (limit < 1000) == (len(list(bodies(export, limit))) > 1)
+    await load(service, export, limit)
+    trend = await service.trend("steps", date(2026, 12, 14), 5)
+    assert [x["value"] for x in trend["series"]] == [1000, 20, 20, 20, 20]
+
+
+# ---- the command -----------------------------------------------------------------
+
+
+@pytest.fixture
+def archive(tmp_path: Path) -> Path:
+    path = tmp_path / "exportar.zip"
+    beats = '<InstantaneousBeatsPerMinute bpm="60" time="08:00:00,10"/>' * 3
+    content = document(
+        record("steps", "12 08:00:00", "100", "count"),
+        record("steps", "14 08:00:00", "100", "count"),
+        record("weight", "14 08:00:00", "5", "arroba"),
+        record(
+            "hrv",
+            "14 08:00:00",
+            "40",
+            "ms",
+            inner=f"<HeartRateVariabilityMetadataList>{beats}</HeartRateVariabilityMetadataList>",
+        ),
+    )
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("apple_health_export/exportar_cda.xml", "<ClinicalDocument/>")
+        z.writestr("apple_health_export/exportar.xml", content.getvalue())
+    return path
+
+
+@pytest.fixture
+def requests(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
+    """Requests that would go out. Answers come from `replies`, or accept everything."""
+    seen: list[Any] = []
+    monkeypatch.setattr(apple_export.time, "sleep", lambda _: None)
+
+    def urlopen(request: Any, timeout: float) -> BytesIO:
+        seen.append(request)
+        if replies:
+            raise replies.pop(0)
+        return BytesIO(b'{"ok": true, "objects_written": 1, "stale_removed": 0}')
+
+    monkeypatch.setattr(apple_export, "urlopen", urlopen)
+    yield seen
+    replies.clear()
+
+
+replies: list[Exception] = []
+
+
+def refusal(code: int, text: str) -> HTTPError:
+    return HTTPError("https://example.com/ingest", code, "", None, BytesIO(text.encode()))  # type: ignore[arg-type]
+
+
+def test_dry_run_shows_what_there_is_and_sends_nothing(
+    archive: Path,
+    requests: list[Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("INGEST_TOKEN", raising=False)
+    main([str(archive), "--dry-run"])
+    lines = [" ".join(line.split()) for line in capsys.readouterr().out.splitlines()]
+    assert lines == [
+        "steps 2 2026-12-12 to 2026-12-14 count",
+        "hrv 1 2026-12-14 to 2026-12-14 ms",
+        "weight 1 2026-12-14 to 2026-12-14 arroba (unknown to the server)",
+        "beat to beat (not sent): 3 beats in 1 hrv samples",
+    ]
+    assert requests == []
+
+
+def test_sending_uses_the_token_and_never_shows_it(
+    archive: Path,
+    requests: list[Any],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INGEST_TOKEN", "top-secret")
+    main([str(archive), "--url", "https://example.com/", "--types", "steps, hrv"])
+    assert [r.full_url for r in requests] == ["https://example.com/ingest"] * 2
+    assert {r.get_header("Authorization") for r in requests} == {"Bearer top-secret"}
+    assert "Authorization" not in requests[0].headers  # so a redirect does not carry it
+    body = json.loads(requests[0].data)
+    assert (len(body["samples"]), body["steps_complete"]) == (2, "true")
+    assert "sync_finished" not in body
+    shown = capsys.readouterr()
+    assert "top-secret" not in shown.out + shown.err
+
+
+def test_a_passing_failure_is_tried_again_and_a_refusal_stops(
+    archive: Path, requests: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("INGEST_TOKEN", "t")
+    send = [str(archive), "--url", "https://example.com", "--types", "steps"]
+    replies.extend([URLError("asleep"), refusal(502, "waking up")])
+    main(send)
+    assert len(requests) == 3
+    replies.append(refusal(422, "bad steps"))
+    with pytest.raises(SystemExit, match="HTTP 422: bad steps"):
+        main(send)
+    assert len(requests) == 4
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        ([], "INGEST_TOKEN"),
+        (["--url", "http://example.com"], "https"),
+        (["--types", "blood", "--dry-run"], "unknown type blood"),
+    ],
+)
+def test_bad_arguments_are_explained(
+    archive: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    message: str,
+) -> None:
+    monkeypatch.delenv("INGEST_TOKEN", raising=False)
+    with pytest.raises(SystemExit):
+        main([str(archive), *arguments])
+    assert message in capsys.readouterr().err
+
+
+def test_a_zip_without_the_records_is_explained(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "other.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("readme.txt", "x")
+    with pytest.raises(SystemExit):
+        main([str(path), "--dry-run"])
+    assert "no exportar.xml or export.xml" in capsys.readouterr().err

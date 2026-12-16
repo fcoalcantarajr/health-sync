@@ -45,6 +45,8 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 
 O health-sync também aceita `oxygen` (oxigênio no sangue).
 
+Todos esses tipos também entram pela [exportação do app Saúde](historico.md), com os anos anteriores e com o que o app Atalhos não lê.
+
 "Servidor pronto" não é "conferido": o servidor já entende as unidades e os rótulos que o iPhone manda, mas falta comparar os números com os do app Saúde.
 
 ## O que já foi feito
