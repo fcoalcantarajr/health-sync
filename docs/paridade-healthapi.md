@@ -12,9 +12,9 @@ A situação fala do que o software faz, não de quais dados uma pessoa tem. Tam
 
 ### O que a exportação manual implica
 
-Esses dados param na última exportação e só voltam a ficar em dia quando alguém exporta e importa de novo. Até lá, um treino feito ontem não aparece, e a resposta não avisa que ele falta. As amostras vão até a véspera da exportação; treinos e metas, até o dia dela. Uma meta mudada no iPhone também só muda aqui na importação seguinte.
+Esses dados param na última exportação e só voltam a ficar em dia quando alguém exporta e importa de novo. Até lá, um treino feito ontem não aparece, e a resposta não avisa que ele falta. As amostras vão até a véspera da exportação; treinos, metas e batimento a batimento, até o dia dela. Uma meta mudada no iPhone também só muda aqui na importação seguinte.
 
-Para saber até que dia há dado de cada tipo e de treinos, veja a cobertura em `get_health_overview`. Se isso basta para dispensar o HealthAPI, quem decide é o dono, na #23.
+Para saber até que dia há dado de cada tipo, de treinos e de batimento a batimento, veja a cobertura em `get_health_overview`. Se isso basta para dispensar o HealthAPI, quem decide é o dono, na #23.
 
 ### Ferramentas
 
@@ -30,6 +30,8 @@ Para saber até que dia há dado de cada tipo e de treinos, veja a cobertura em 
 | `get_workouts` | No ar, com atividade, horário, duração, energia e distância; os treinos chegam pela exportação |
 | `get_workout_heart_rate` | No ar; a FC chega pelo atalho e os treinos, pela exportação |
 
+O batimento a batimento tem uma ferramenta própria, `get_heartbeats`.
+
 ### Tipos de dado
 
 A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra de cada tipo (soma, média, unidade) está em [`metrics.py`](../src/health_sync/metrics.py).
@@ -41,7 +43,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Atividade | `timeInDaylight` → `daylight_min` | No ar pela exportação do app Saúde |
 | Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | No ar pela exportação do app Saúde |
 | Coração | `heartRate` → `heart_rate`, `restingHeartRate` → `resting_hr`, `walkingHeartRate` → `walking_hr`, `heartRateVariability` → `hrv`, `oxygenSaturation` → `oxygen`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar pelo atalho |
-| Coração | `heartbeatSeries` (batimento a batimento) | Falta: o app Atalhos não lê; a exportação traz, e o servidor ainda não guarda ([#34](https://github.com/fcoalcantarajr/health-sync/issues/34)) |
+| Coração | `heartbeatSeries` (batimento a batimento) → `heartbeats`, lido por `get_heartbeats` | No ar pela exportação do app Saúde |
 | Noite | sono → `sleep`, `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp` | No ar pelo atalho |
 | Noite | `breathingDisturbances` → `breathing_disturbances` | No ar pela exportação do app Saúde |
 | Corpo | `bodyMass` → `weight`, `bodyFatPercentage` → `body_fat`, `bodyMassIndex` → `bmi`, `leanBodyMass` → `lean_mass` | No ar pelo atalho |
@@ -78,5 +80,6 @@ A exportação também traz os anos anteriores dos tipos que chegam pelo atalho.
 | [#31](https://github.com/fcoalcantarajr/health-sync/pull/31) | Metas de dias passados: cada dia guarda a meta que valia nele |
 | [#32](https://github.com/fcoalcantarajr/health-sync/pull/32) | Atalho versão 9: os 33 tipos pelos nomes que o app Atalhos usa, cada um com a sua janela, e o token num atalho à parte |
 | [#33](https://github.com/fcoalcantarajr/health-sync/pull/33) | Importador da exportação do app Saúde: o passado, os treinos, as metas e os cinco tipos que o app Atalhos não lê |
+| [#35](https://github.com/fcoalcantarajr/health-sync/pull/35) | Batimento a batimento de cada leitura de VFC, pela exportação, lido por `get_heartbeats` |
 
 Fora do repositório, no iPhone e no claude.ai: o atalho versão 9 está instalado e já completou uma sincronização, uma automação o chama ao abrir um app de uso diário, e o conector do claude.ai lê os dados.

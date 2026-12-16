@@ -2,7 +2,7 @@
 
 O atalho lê no iPhone as amostras mais novas do app Saúde e manda para o serviço. Um comando deste repositório monta os arquivos. No iPhone, você importa, responde às permissões uma vez e liga a automação.
 
-- O passado, os treinos, as metas e cinco tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
+- O passado, os treinos, as metas, o batimento a batimento e cinco tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
 - Sem um Mac, dá para [montar à mão](#alternativa-montar-à-mão) um atalho menor.
 
 ## 1. Gerar no Mac

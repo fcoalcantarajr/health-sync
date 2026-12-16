@@ -9,7 +9,7 @@ Claude ──────────── /mcp ────────▶ hea
 
 ## O que ele guarda
 
-O servidor entende 38 tipos do Saúde, listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, sono, respiração, corpo, audição e mobilidade. O atalho envia os 33 que o app Atalhos lê. Os outros cinco, os treinos, as metas e o passado entram pela [exportação do app Saúde](docs/historico.md). O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
+O servidor entende 38 tipos do Saúde, listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, sono, respiração, corpo, audição e mobilidade. O atalho envia os 33 que o app Atalhos lê. Os outros cinco, os treinos, as metas, o batimento a batimento e o passado entram pela [exportação do app Saúde](docs/historico.md). O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
 
 | Tipo de dado | Regra do dia |
 |---|---|
@@ -31,7 +31,7 @@ Reenviar os mesmos dados é seguro: cada amostra tem a chave `início|fim|origem
 - `GET /ingest/recent?minutes=60` — mesmo token; responde `recent` se todos os tipos foram enviados há menos de 60 minutos, senão `due`. Serve para um atalho não reenviar tudo a cada vez que a automação dispara.
 - `/mcp` — só `Authorization: Bearer $MCP_TOKEN` (no claude.ai: conector personalizado, autenticação "API key" enviada como Bearer). Token na URL não é aceito.
 
-Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary`, `get_trend`, `get_samples`, `get_latest`, `get_sleep`, `get_workouts` e `get_workout_heart_rate`.
+Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary`, `get_trend`, `get_samples`, `get_latest`, `get_sleep`, `get_workouts`, `get_workout_heart_rate` e `get_heartbeats`.
 
 ## Variáveis de ambiente
 

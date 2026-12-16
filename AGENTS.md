@@ -16,7 +16,7 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | `src/health_sync/shortcut.py` | monta e assina o Atalho com os 33 tipos que o app Atalhos lê e o que guarda o token |
 | `src/health_sync/apple_export.py` | lê a exportação do app Saúde no Mac e envia ao serviço |
 | `docs/atalho.md` | como gerar, importar e automatizar o Atalho |
-| `docs/historico.md` | como trazer o passado, os treinos e as metas pela exportação do app Saúde |
+| `docs/historico.md` | como trazer o passado, os treinos, as metas e o batimento a batimento pela exportação do app Saúde |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
 ## Comandos
@@ -61,6 +61,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
   - Outro tipo que os dois registrem só ganha a marca depois de conferido com o app.
 - **FC de repouso:** o Watch reescreve a amostra do dia com o mesmo início e um fim novo, e o bucket guarda todas as versões (a chave inclui o fim). Na leitura vale só a versão que termina por último (`latest_versions`), como no app Saúde.
 - **Som ambiente e dos fones:** decibel é uma escala logarítmica, então a média do dia é a da energia do som, e cada leitura pesa o tempo que durou (`equivalent_level`): uma hora a 60 dB e uma a 80 dB dão 77 dB, não 70. Leitura sem duração conta como 1 segundo. O HealthKit agrega assim esses dois tipos e também `sound_reduction`, que aqui segue a média comum por decisão da #17; a #23 confere com o app Saúde.
+- **Batimento a batimento (`heartbeats`):** não é um tipo de `metrics.py`. Cada série tem o início, o fim e a origem da leitura de VFC a que pertence, e cada batimento é `[segundos após o início, bpm]`. O `bpm` mostra onde a gravação perdeu batimentos (`beat_runs`): sem essa separação, a variação calculada sai errada. `hrv_complete` não apaga séries; quem apaga as que o Saúde não tem mais é `heartbeats_complete`, que o importador manda.
 - **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
   - Passos do histórico: a carga antiga veio em totais diários sem origem, e cada um é a soma dos dois aparelhos. Ali não dá para separar, e o total fica acima do app (mediana de +38% em 14 dias conferidos). Comparar um mês antigo com um recente mostra uma queda que não existiu. Só as amostras da exportação do app Saúde corrigem, e nunca o primeiro dia importado (#20).
@@ -71,7 +72,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Por isso cada tipo tem a maior janela de dias que ainda é rápida (`GROUPS`, em `shortcut.py`), e os tipos que a pessoa não tem ficam de fora em `local/skip-types.txt`.
 - **O que demora é a janela, não o limite:** o iPhone lê todos os dias da busca antes de cortar. Não passe de 2.500 amostras por envio.
 - O comando `uv run python -m health_sync.shortcut --url … --out …` gera dois atalhos. `Health Sync chave` guarda o token e só é importado uma vez. `Health Sync` envia os dados e pega o token com ele. Não os edite no iPhone: mude o gerador, aumente `VERSION` e peça ao dono para importar de novo só o `Health Sync`. `get_health_overview` mostra a versão que enviou por último.
-- **Cinco tipos, os treinos e as metas não passam pelo atalho,** porque o app Atalhos não os lê. Entram pela exportação do app Saúde ([docs/historico.md](docs/historico.md)), como o histórico, e só ficam em dia quando alguém exporta e importa de novo.
+- **Cinco tipos, os treinos, as metas e o batimento a batimento não passam pelo atalho,** porque o app Atalhos não os lê. Entram pela exportação do app Saúde ([docs/historico.md](docs/historico.md)), como o histórico, e só ficam em dia quando alguém exporta e importa de novo.
 - O app Atalhos precisa de permissão para ler cada tipo (app Saúde › foto › Apps › Atalhos). Sem ela, a busca também vem vazia.
 - Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono** na lista; dentro do plist o valor é `Sleep` (como `Steps`, `Resting Heart Rate` e `Heart Rate Variability`).
 - Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`. Veja as armadilhas em [docs/atalho.md](docs/atalho.md).
