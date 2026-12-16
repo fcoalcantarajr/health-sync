@@ -201,6 +201,7 @@ _ALL = (
         "dBA",
         "sound reduction by headphones",
         _DB,
+        equivalent_level=True,
     ),
     Metric(
         "headphone_audio",
