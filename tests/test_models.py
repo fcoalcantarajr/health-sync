@@ -118,6 +118,40 @@ def test_columns_length_mismatch_rejected() -> None:
         )
 
 
+TWO_ROWS = {
+    "start": "2026-12-14T08:00:00-03:00\n2026-12-14T09:00:00-03:00",
+    "end": "2026-12-14T08:05:00-03:00\n2026-12-14T09:05:00-03:00",
+}
+
+
+@pytest.mark.parametrize("kind", ["mindful_min", "high_hr_events", "noise_events"])
+@pytest.mark.parametrize("value", [None, "", "\n", "1", "1\n2\n3"])
+def test_types_that_only_count_time_need_no_value(kind: str, value: str | None) -> None:
+    # The iPhone may send these with a start and an end, and nothing else.
+    columns = {**TWO_ROWS, "value": value, "unit": "", "source": ""}
+    payload = IngestPayload.model_validate({f"{kind}_{k}": v for k, v in columns.items()})
+    assert [(x.start.hour, x.value, x.unit, x.source) for x in payload.samples] == [
+        (8, "", None, None),
+        (9, "", None, None),
+    ]
+
+
+def test_a_value_that_fits_is_kept_where_it_is_not_needed() -> None:
+    columns = {**TWO_ROWS, "value": "a\nb"}
+    payload = IngestPayload.model_validate({f"mindful_min_{k}": v for k, v in columns.items()})
+    assert [x.value for x in payload.samples] == ["a", "b"]
+
+
+@pytest.mark.parametrize("kind", ["heart_rate", "steps", "stand_hours", "sleep"])
+@pytest.mark.parametrize(("value", "rows"), [(None, 0), ("", 0), ("1", 1)])
+def test_the_other_types_still_need_a_value_per_row(
+    kind: str, value: str | None, rows: int
+) -> None:
+    columns = {**TWO_ROWS, "value": value}
+    with pytest.raises(ValidationError, match=f"{kind}_value has {rows} rows, expected 2"):
+        IngestPayload.model_validate({f"{kind}_{k}": v for k, v in columns.items()})
+
+
 def test_every_metric_is_accepted_and_unknown_ones_are_not() -> None:
     start, end = "2026-12-14T08:00:00-03:00", "2026-12-14T08:01:00-03:00"
     for metric in METRICS.values():
@@ -173,7 +207,7 @@ def test_bad_flags_and_samples_are_rejected(data: dict) -> None:
     ],
 )
 def test_goals_come_as_numbers_text_or_blank(fields: dict, goals: dict[str, float]) -> None:
-    assert IngestPayload.model_validate(fields).goals == goals
+    assert IngestPayload.model_validate(fields).goals_from_today == goals
 
 
 @pytest.mark.parametrize(
@@ -183,3 +217,32 @@ def test_bad_goals_are_rejected_by_name(raw: object) -> None:
     with pytest.raises(ValidationError) as error:
         IngestPayload.model_validate({"goal_exercise_min": raw, "goal_stand_hours": 12})
     assert [x["loc"] for x in error.value.errors()] == [("goal_exercise_min",)]
+
+
+def test_listed_goals_may_repeat_a_date_if_they_agree() -> None:
+    day = {"date": "2026-07-05"}
+    rows = [{**day, "goal_active_energy": "1.200"}, {**day, "goal_active_energy": 1200}]
+    payload = IngestPayload.model_validate({"goals": [*rows, {**day, "goal_stand_hours": 12}]})
+    (energy,) = payload.goals_by_day["active_energy"].values()
+    (stand,) = payload.goals_by_day["stand_hours"].values()
+    assert (energy, stand) == (1200.0, 12.0)
+    with pytest.raises(ValidationError, match="2026-07-05 .* active_energy"):
+        IngestPayload.model_validate({"goals": [*rows, {**day, "goal_active_energy": 500}]})
+
+
+@pytest.mark.parametrize(
+    ("row", "field"),
+    [
+        ({"date": "2026-02-30"}, "date"),
+        ({"date": "05/07/2026"}, "date"),
+        ({"date": 0}, "date"),
+        ({"goal_active_energy": 500}, "date"),
+        ({"date": "2026-07-05", "goal_active_energy": 0}, "goal_active_energy"),
+        ({"date": "2026-07-05", "goal_exercise_min": "-30"}, "goal_exercise_min"),
+        ({"date": "2026-07-05", "goal_stand_hours": "doze"}, "goal_stand_hours"),
+    ],
+)
+def test_bad_listed_goals_are_rejected_by_row_and_name(row: dict, field: str) -> None:
+    with pytest.raises(ValidationError) as error:
+        IngestPayload.model_validate({"goals": [{"date": "2026-07-04"}, row]})
+    assert [x["loc"] for x in error.value.errors()] == [("goals", 1, field)]

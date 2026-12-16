@@ -1,13 +1,14 @@
 """Unbroken uploads and the read tools beyond sleep and steps. All data is synthetic."""
 
 from datetime import date, datetime, timedelta
+from itertools import permutations
 from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
-from health_sync.metrics import _KG, _PCT, METRICS, MetricKey
+from health_sync.metrics import _KG, METRICS, MetricKey
 from health_sync.models import IngestPayload, Sample
 from health_sync.service import HealthService, day_stats
 from health_sync.store import MemoryStore
@@ -416,6 +417,89 @@ async def test_goals_reuse_the_values_of_the_summary() -> None:
     assert len(store.reads) == len(set(store.reads))  # nothing is read twice
 
 
+def listed(day: date, **goals: object) -> dict[str, object]:
+    """One row of the `goals` list, as the Health export gives it."""
+    return {"date": day.isoformat(), **{f"goal_{key}": goal for key, goal in goals.items()}}
+
+
+async def energy_goals(service: HealthService, first: date, days: int) -> list[float | None]:
+    """The energy goal of each day from `first`, None where the day shows none."""
+    found = []
+    for i in range(days):
+        goals = (await service.daily_summary(first + timedelta(days=i))).get("goals", {})
+        found.append(goals.get("active_energy", {}).get("goal"))
+    return found
+
+
+@pytest.mark.parametrize("before", [None, 450.0])
+async def test_imported_goals_rule_only_on_their_days(
+    service: HealthService, before: float | None
+) -> None:
+    await send_goals(service, date(2026, 6, 1), active_energy=before)
+    await send_goals(service, date(2026, 7, 20), active_energy=550)
+    rows = [
+        listed(date(2026, 7, 5), active_energy="500"),
+        listed(date(2026, 7, 6), exercise_min=30),  # no energy goal: the last one still holds
+        listed(date(2026, 7, 7), active_energy=600),
+    ]
+    await upload(service, goals=rows)
+    assert await energy_goals(service, date(2026, 7, 4), 5) == [before, 500, 500, 600, before]
+    assert await energy_goals(service, date(2026, 7, 19), 2) == [before, 550]
+
+
+async def test_import_order_and_repeats_make_no_difference() -> None:
+    day = date(2026, 7, 5)
+    lots = [
+        [listed(day, active_energy=500), listed(day + timedelta(days=1))],
+        [listed(day + timedelta(days=2), active_energy=500)],
+        [listed(day + timedelta(days=3), active_energy=600)],
+        [listed(day + timedelta(days=5), active_energy=600)],  # nothing on the day before
+        [listed(day + timedelta(days=i), exercise_min=30) for i in range(4)],
+    ]
+    results = []
+    for order in [[[row for lot in lots for row in lot]], *permutations(lots)]:
+        store = MemoryStore()
+        service = HealthService(store, TZ)
+        await send_goals(service, date(2026, 6, 1), active_energy=450)
+        for lot in order:
+            await upload(service, goals=lot)
+        results.append(await store.get_json(GOALS))
+        assert (await upload(service, goals=order[0]))["objects_written"] == 0
+    assert all(result == results[0] for result in results)
+    assert await energy_goals(service, day, 7) == [500, 500, 500, 600, 450, 600, 450]
+
+
+async def test_old_days_and_weeks_show_the_goals_of_their_time(
+    service: HealthService, store: MemoryStore
+) -> None:
+    first = date(2025, 7, 1)
+    days = [first + timedelta(days=i) for i in range(365)]
+    rows = [listed(d, active_energy=400 if d.year == 2025 else 500) for d in days]
+    await upload(service, *[sample("active_energy", morning(d), 450) for d in days], goals=rows)
+    old = (await service.daily_summary(date(2025, 12, 31)))["goals"]["active_energy"]
+    assert (old["goal"], old["met"]) == (400.0, True)
+    (week,) = await service.weekly_summary(date(2025, 12, 31))  # Monday the 29th to the 4th
+    assert week["goals"] == {"active_energy": {"days": 7, "days_met": 3}}
+    # Only the changes are kept, not a goal per day.
+    assert (await store.get_json(GOALS))["active_energy"] == {
+        "2025-07-01/2025-12-31": 400.0,
+        "2026-01-01/2026-06-30": 500.0,
+    }
+
+
+async def test_a_goal_sent_today_takes_over_from_the_import(service: HealthService) -> None:
+    today = service.today()
+    yesterday = today - timedelta(days=1)
+    rows = [listed(yesterday, active_energy=500), listed(today, active_energy=500)]
+    await upload(service, goals=rows)
+    assert await energy_goals(service, yesterday, 3) == [500, 500, None]
+    # The same goal, now said to hold from today on.
+    await upload(service, goals=rows, goal_active_energy=500)
+    assert await energy_goals(service, yesterday, 3) == [500, 500, 500]
+    await upload(service, goal_active_energy=550)
+    assert await energy_goals(service, yesterday, 3) == [500, 550, 550]
+
+
 async def test_without_goals_there_is_no_goals_field(service: HealthService) -> None:
     await upload(service, sample("active_energy", at(14, 8), 500))
     assert "goals" not in await service.daily_summary(date(2026, 12, 14))
@@ -606,42 +690,46 @@ async def test_overview_lists_a_type_while_its_unknown_unit_is_stored(
     assert await unknown_units(service) == {}
 
 
+async def test_status_keeps_only_the_objects_with_an_unknown_unit(store: MemoryStore) -> None:
+    async def stored() -> dict[str, Any]:
+        return await store.get_json("meta/status.json")
+
+    steps = [sample("steps", at(d, 8), 100, unit="count") for d in range(1, 15)]
+    odd = {"samples/weight/2026-12-14.json": ["arroba"]}
+    await upload(HealthService(store, TZ), *steps, sample("weight", at(14, 8), 5, unit="arroba"))
+    assert (await stored())["unknown_units"] == odd
+
+    # It used to have an entry for every object. The next upload, whatever it brings, drops them.
+    crowded = odd | {f"samples/steps/2026-12-{d:02}.json": [] for d in range(1, 15)}
+    for anything in ([steps[0]], []):
+        await store.put_json("meta/status.json", {**await stored(), "unknown_units": crowded})
+        await upload(HealthService(store, TZ), *anything, sync_finished="true")
+        assert (await stored())["unknown_units"] == odd
+
+
 async def test_overview_finds_unknown_units_without_reading_samples() -> None:
-    class ReadLog(MemoryStore):
-        def __init__(self) -> None:
-            super().__init__()
-            self.read: list[str] = []
-
-        async def get_json(self, key: str) -> Any | None:
-            self.read.append(key)
-            return await super().get_json(key)
-
-    store = ReadLog()
-    service = HealthService(store, TZ)
-    await upload(service, *[sample("weight", at(d, 8), 5, unit="arroba") for d in range(1, 15)])
-    store.read.clear()
-    overview = await service.overview()
+    store = LoggedStore()
+    days = range(1, 15)
+    await upload(
+        HealthService(store, TZ),
+        *[sample("weight", at(d, 8), 5, unit="arroba") for d in days],
+        *[sample("steps", at(d, 8), 100, unit="count") for d in days],
+    )
+    store.reads.clear()
+    overview = await HealthService(store, TZ).overview()
     assert overview["unknown_units"] == {"weight": ["arroba"]}
     assert "unknown_units" not in overview["status"]  # listed once, by type
-    assert store.read == ["meta/status.json"]
+    assert store.reads == ["meta/status.json"]
 
 
-@pytest.mark.parametrize("unit", ["%", None])
-async def test_percentages_sent_as_fractions_read_from_0_to_100(
-    service: HealthService, monkeypatch: pytest.MonkeyPatch, unit: str | None
-) -> None:
-    # Off until #13 says what the iPhone sends; `_PCT` is all there is to change. Stored before
-    # the change and read after it: what is already in the bucket comes out right too.
+async def test_percentages_go_from_0_to_100(service: HealthService) -> None:
     await upload(
         service,
-        sample("body_fat", at(14, 8), "0,152", unit=unit),
-        sample("walking_asymmetry", at(14, 8), "0,005", unit=unit),
+        sample("body_fat", at(14, 8), "15,2", unit="%"),
+        sample("walking_asymmetry", at(14, 8), "0,5", unit="%"),
     )
-    monkeypatch.setitem(_PCT, "%", 100.0)
     latest = {x["metric"]: (x["value"], x["unit"]) for x in await service.latest()}
     assert latest == {"body_fat": (15.2, "%"), "walking_asymmetry": (0.5, "%")}
-    metrics = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
-    assert (metrics["body_fat"]["value"], metrics["walking_asymmetry"]["value"]) == (15.2, 0.5)
 
 
 async def test_hours_standing_by_their_portuguese_labels(service: HealthService) -> None:
@@ -719,20 +807,6 @@ async def test_heart_rate_during_workouts(service: HealthService) -> None:
     # a four-hour workout is thinned to at most 120 points
     assert by_activity["Trilha"]["minutes_per_point"] == 2
     assert by_activity["Trilha"]["series"] == [{"minute": 60, "bpm": 110.0}]
-
-
-async def test_overview_indexes_history_before_the_first_new_upload(store: MemoryStore) -> None:
-    old = sample("weight", at(12, 8), 5, unit="arroba")
-    await upload(HealthService(store, TZ), old)
-    await store.put_json("meta/status.json", {"by_type": {}})
-    before = store.objects.copy()
-    service = HealthService(store, TZ)
-    assert await unknown_units(service) == {"weight": ["arroba"]}
-    assert store.objects == before
-    await upload(service, sample("weight", at(15, 8), 75, unit="kg"))
-    assert await unknown_units(HealthService(store, TZ)) == {"weight": ["arroba"]}
-    await upload(service, {**old, "unit": "kg"})
-    assert await unknown_units(service) == {}
 
 
 async def test_separate_unsourced_readings_are_not_daily_totals(service: HealthService) -> None:

@@ -9,11 +9,11 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | Arquivo | Papel |
 |---|---|
 | `src/health_sync/app.py` | HTTP, autenticação, limite de corpo, ferramentas MCP |
-| `src/health_sync/metrics.py` | tipos do Saúde: chave, nome no iPhone, unidade e regra do dia |
+| `src/health_sync/metrics.py` | tipos do Saúde: chave, nome no app Atalhos, unidade e regra do dia |
 | `src/health_sync/models.py` | payload, números em formato pt-BR, ingest em colunas |
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
-| `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos |
+| `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos e o que guarda o token |
 | `docs/atalho.md` | como montar o Atalho no iPhone |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
@@ -41,11 +41,11 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 ## Semântica dos dados (o que não é óbvio)
 
 - **Chave de upsert:** `início|fim|origem`. Reenviar a mesma amostra é idempotente; se o início ou o fim mudar, vira outro registro.
-- **Tipo novo é uma linha em `metrics.py`.** A chave vale no envio, no bucket e nas ferramentas. O `health_name` é o nome em inglês que o atalho grava, igual ao do app Saúde em inglês.
+- **Tipo novo é uma linha em `metrics.py`.** A chave vale no envio, no bucket e nas ferramentas. O `health_name` é o nome que o app Atalhos usa por dentro, em inglês, e nem sempre é o do app Saúde (`active_energy` é `Active Calories`). `None` quer dizer que o Atalhos não lê o tipo.
 - **Envio sem falhas (`<tipo>_complete`):** diz que o envio traz todas as amostras do tipo entre a primeira e a última dele, como faz qualquer busca ordenada por data. O servidor apaga o que guardou nesse intervalo e não veio, porque o Saúde juntou ou apagou. As pontas nunca são apagadas, porque uma busca com limite pode cortar entre amostras de mesmo início. Uma carga agrupada por dia não manda esse campo: ela substituiria as amostras originais.
 - **Valores chegam como texto, no idioma do iPhone:** `"8.432"`, `"72,5"`, e estágios de sono como `Essencial`, `Profundo`, `REM`, `Sem Dormir`, `Na Cama`. Quem trata isso são `parse_number` e `_SLEEP_ALIASES`. Se aparecer um estágio `unknown`, falta um alias. Os rótulos de "hora em pé" ficam em `_STOOD`, e qualquer outro conta como hora parada.
 - **Unidades:** um tipo conhece a unidade que as ferramentas mostram e as da tabela dele em `metrics.py`, com a grafia do HealthKit (`mL/min·kg`, `degC`). Amostra sem unidade vale como a do tipo. Leitura em outra unidade fica fora da conta do dia, aparece como veio em `get_samples` e `get_latest`, e faz `get_health_overview` citar o tipo em `unknown_units` enquanto estiver no bucket. Para o serviço aprender uma unidade, basta uma entrada na tabela: a conversão é na leitura, então vale também para o que já está guardado.
-- **Percentuais:** o HealthKit guarda 15,2% como `0.152`. Se o iPhone também mandar assim (#13), troque o fator de `_PCT` para `100.0`. Não adivinhe pelo tamanho do número: `0.5` pode ser meio por cento.
+- **Percentuais:** o iPhone manda 15,2% como `15,2`, embora o HealthKit guarde `0.152`. Não multiplique por 100 nem adivinhe pelo tamanho do número: `0,5` é meio por cento.
 - Para uma carga agrupada por dia, envie `steps_daily_aggregate=true` ou `hrv_daily_aggregate=true` nas colunas, ou `daily_aggregate=true` em cada objeto. Não use `_complete` nessa carga. Uma leitura nova sem origem continua individual por padrão. Para os arquivos anteriores a essa marca, o servidor presume que um registro único sem origem de passos ou VFC veio da carga agrupada.
 - **Dia que já tem agregado:** dias antigos podem ter uma só amostra sem origem, que vale pelo dia inteiro (soma nos passos, média na VFC). No primeiro dia de um envio com `<tipo>_complete` ela fica, e as amostras desse dia são ignoradas, porque o envio pode ter começado no meio dele. Nos dias seguintes, as amostras tomam o lugar dela.
 - **Tipos noturnos** (temperatura do pulso e distúrbios respiratórios) contam na noite em que terminam, como o sono.
@@ -65,8 +65,9 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 
 ## Atalho do iOS (vive no iPhone, fora do repo)
 
-- Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Por isso o atalho gerado busca as amostras mais novas de 10 anos, e os tipos que a pessoa não tem ficam de fora em `local/skip-types.txt`.
-- O atalho com todos os tipos sai de `uv run python -m health_sync.shortcut --url … --out …`. Não o edite no iPhone: mude o gerador, aumente `VERSION` e peça ao dono para importar de novo. `get_health_overview` mostra a versão que enviou por último.
+- Uma busca que não acha nada mostra "Nenhuma Amostra Encontrada" e **aborta o atalho inteiro**. Por isso cada tipo tem a maior janela de dias que ainda é rápida (`GROUPS`, em `shortcut.py`), e os tipos que a pessoa não tem ficam de fora em `local/skip-types.txt`.
+- **O que demora é a janela, não o limite:** o iPhone lê todos os dias da busca antes de cortar. Não passe de 2.500 amostras por envio.
+- O comando `uv run python -m health_sync.shortcut --url … --out …` gera dois atalhos. `Health Sync chave` guarda o token e só é importado uma vez. `Health Sync` envia os dados e pega o token com ele. Não os edite no iPhone: mude o gerador, aumente `VERSION` e peça ao dono para importar de novo só o `Health Sync`. `get_health_overview` mostra a versão que enviou por último.
 - O app Atalhos precisa de permissão para ler cada tipo (app Saúde › foto › Apps › Atalhos). Sem ela, a busca também vem vazia.
 - Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono** na lista; dentro do plist o valor é `Sleep` (como `Steps`, `Resting Heart Rate` e `Heart Rate Variability`).
 - Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`. Veja as armadilhas em [docs/atalho.md](docs/atalho.md).
