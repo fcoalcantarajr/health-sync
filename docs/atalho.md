@@ -50,7 +50,7 @@ A leitura também pode ser liberada antes, no editor do atalho: cada busca tem o
 
 Pare e rode de novo se a busca ficar parada depois de uma permissão, ou se o iOS mostrar um erro interno dele ("ToolKit client implementation did not implement a ToolDialogHandler…"). Nos dois casos, isso resolveu.
 
-Depois das perguntas, uma execução completa leva um ou dois minutos e termina em silêncio. Para conferir, `get_health_overview` mostra a hora da última sincronização completa e a versão do atalho.
+Depois das perguntas, uma execução completa leva de um a três minutos e termina em silêncio. Para conferir, `get_health_overview` mostra a hora da última sincronização completa e a versão do atalho.
 
 Ao importar uma versão nova, repita esta seção: rode-a uma vez à mão e veja se a automação aponta para ela.
 
@@ -61,9 +61,9 @@ Ao importar uma versão nova, repita esta seção: rode-a uma vez à mão e veja
 3. Adicione a ação **Executar Atalho**, escolha o `Health Sync` e aponte a entrada para esse Texto.
 4. Rode a automação uma vez pelo editor. Ela também pergunta se pode executar outro atalho, e sem essa resposta ficaria parada quando o app abrisse.
 
-A palavra `auto` avisa que a execução é automática. Se houve uma sincronização completa há menos de 60 minutos, o atalho só consulta `GET /ingest/recent` e para, sem ler o Saúde. Rodado à mão, ele sempre envia. Reenviar não duplica nada.
+A palavra `auto` avisa que a execução é automática. Se houve uma sincronização completa há menos de 60 minutos, o atalho só consulta `GET /ingest/recent` e para, sem ler o Saúde. Uma execução que parou no meio não conta como completa, então a próxima abertura tenta tudo outra vez. Rodado à mão, ele sempre envia. Reenviar não duplica nada.
 
-O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. O **É Aberto** não dispara quando o app é aberto pelo Espelhamento do iPhone, então teste com o iPhone na mão.
+O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. Para testar, abra o app no próprio iPhone: aberto pelo Espelhamento do iPhone, ele não disparou a automação.
 
 ## O que o atalho faz
 
