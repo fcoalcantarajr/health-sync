@@ -178,7 +178,7 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
     @server.tool(annotations=READ_ONLY)
     async def get_workouts(start_date: str, end_date: str | None = None) -> list[dict[str, Any]]:
-        """Workouts with activity, duration, energy and distance.
+        """Workouts with activity, duration, energy, distance and heart rate in bpm.
 
         Args:
             start_date: First day, YYYY-MM-DD.
@@ -191,6 +191,10 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         start_date: str, end_date: str | None = None
     ) -> list[dict[str, Any]]:
         """Heart rate during each workout: average, minimum, maximum and a series over time.
+
+        The average, minimum and maximum are the ones Health keeps with the workout, if it
+        sent them. The maximum may be above the whole series: of some workouts, Health only
+        has readings that average several minutes.
 
         Args:
             start_date: First day, YYYY-MM-DD.

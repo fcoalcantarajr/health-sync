@@ -4,6 +4,7 @@ Nobody has seen yet what the Shortcuts app sends for a workout. Beyond the forma
 the texts here are what Apple's own formatters write in Portuguese and in English.
 """
 
+import json
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,7 +19,8 @@ from health_sync.service import HealthService
 from health_sync.store import MemoryStore
 
 TZ = ZoneInfo("America/Fortaleza")
-FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source")
+HEART = ("hr_average", "hr_min", "hr_max")
+FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source", *HEART)
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:
@@ -63,6 +65,9 @@ def test_each_row_is_a_workout() -> None:
         "energy_kcal": 350.0,
         "distance_km": 5.2,
         "source": "Watch",
+        "hr_average_bpm": None,
+        "hr_min_bpm": None,
+        "hr_max_bpm": None,
     }
     # blank lines: the duration comes from the start and the end, the rest is unknown
     assert (lift.activity, lift.duration_min, lift.energy_kcal) == ("Musculação", 60.0, 349.904)
@@ -169,6 +174,17 @@ def test_a_number_below_one_is_never_thousands() -> None:
     assert one(minutes=300, distance="0,497 km").distance_km == 0.497
 
 
+def heart(average: str, low: str, high: str) -> dict[str, str]:
+    """The heart rate columns of one workout."""
+    return dict(zip(HEART, (average, low, high), strict=True))
+
+
+def test_heart_rate_is_plain_numbers_in_bpm() -> None:
+    assert one(**heart("135,4", "98", "171.25")).heart_rate() == (135.4, 98.0, 171.25)
+    assert one(**heart("120", "120", "120")).heart_rate() == (120.0, 120.0, 120.0)
+    assert one().heart_rate() is None
+
+
 # ---- what is refused ------------------------------------------------------------
 
 
@@ -198,6 +214,25 @@ def test_unreadable_text_names_its_column_and_row(column: str, text: str) -> Non
     with pytest.raises(ValidationError, match=f"workout_{column} row 2: ") as caught:
         workouts(good, {**good, **row(at(14, 6)), column: text})
     assert caught.value.error_count() == 1
+
+
+@pytest.mark.parametrize(
+    ("sent", "message"),
+    [
+        (heart("135", "", "171"), "must come together"),
+        (heart("", "", "171"), "must come together"),
+        (heart("135", "140", "171"), "not between the minimum and maximum"),
+        (heart("172", "98", "171"), "not between the minimum and maximum"),
+        (heart("0", "0", "0"), "hr_average_bpm"),
+        (heart("135", "-98", "171"), "hr_min_bpm"),
+        (heart("135", "98", "inf"), "hr_max_bpm|workout_hr_max"),
+        (heart("nan", "98", "171"), "hr_average_bpm|workout_hr_average"),
+        (heart("135", "98", "171 bpm"), "workout_hr_max row 1: "),
+    ],
+)
+def test_a_heart_rate_that_cannot_be_is_refused(sent: dict[str, str], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        one(**sent)
 
 
 def test_every_unreadable_column_shows_in_one_answer() -> None:
@@ -376,7 +411,167 @@ async def test_heart_rate_of_a_workout_sent_as_columns(service: HealthService) -
     assert heart["series"] == [{"minute": 1, "bpm": 110.0}, {"minute": 20, "bpm": 160.0}]
 
 
+DAY_14 = date(2026, 12, 14)
+
+
+async def shown(service: HealthService) -> list[dict[str, Any]]:
+    """The heart rate of the only workout of the 14th, in each tool that has it."""
+    (listed,) = await service.workouts(DAY_14, DAY_14)
+    (of_day,) = (await service.daily_summary(DAY_14))["workouts"]
+    (detailed,) = await service.workout_heart_rate(DAY_14, DAY_14)
+    return [w["heart_rate"] for w in (listed, of_day, detailed)]
+
+
+def long_reading() -> dict[str, object]:
+    """Two readings, and the second is the average of many minutes: its peak is not there."""
+    start = f"{at(14, 6, 1).isoformat()}\n{at(14, 6, 10).isoformat()}"
+    end = f"{at(14, 6, 1).isoformat()}\n{at(14, 6, 27).isoformat()}"
+    return {"heart_rate_start": start, "heart_rate_end": end, "heart_rate_value": "110\n140"}
+
+
+async def test_the_heart_rate_that_came_with_the_workout_wins(service: HealthService) -> None:
+    await upload(service, row(at(14, 6), **heart("135.44", "98", "171")), **long_reading())
+    listed, of_day, detailed = await shown(service)
+    assert listed == of_day == {"average": 135.4, "min": 98.0, "max": 171.0}
+    assert detailed == {
+        **listed,
+        "readings": 2,
+        "minutes_per_point": 1,
+        "series": [{"minute": 1, "bpm": 110.0}, {"minute": 10, "bpm": 140.0}],
+    }
+
+
+async def test_without_it_every_tool_goes_by_the_readings(service: HealthService) -> None:
+    await upload(service, row(at(14, 6)), **long_reading())
+    listed, of_day, detailed = await shown(service)
+    assert listed == of_day == {"average": 125.0, "min": 110.0, "max": 140.0}
+    assert detailed.items() >= listed.items()
+
+
+async def test_a_workout_without_readings(service: HealthService) -> None:
+    await upload(service, row(at(14, 6)))
+    assert await shown(service) == [None, None, None]
+    await upload(service, row(at(14, 6), **heart("135", "98", "171")))
+    listed, of_day, detailed = await shown(service)
+    assert listed == of_day == {"average": 135.0, "min": 98.0, "max": 171.0}
+    assert detailed == {**listed, "readings": 0, "minutes_per_point": 1, "series": []}
+
+
+async def test_a_workout_kept_before_the_heart_rate_is_completed_by_the_next_import(
+    service: HealthService, store: MemoryStore
+) -> None:
+    await upload(service, row(at(14, 6), source="Watch"), **long_reading())
+    (path,) = [k for k in store.objects if k.startswith("workouts/")]
+    old = json.loads(store.objects[path])
+    for kept in old.values():
+        for field in HEART:
+            del kept[f"{field}_bpm"]
+    store.objects[path] = json.dumps(old)
+    assert (await shown(service))[0] == {"average": 125.0, "min": 110.0, "max": 140.0}
+
+    again = row(at(14, 6), source="Watch", **heart("135", "98", "171"))
+    assert (await upload(service, again, workout_complete="true"))["objects_written"] == 1
+    assert (await shown(service))[0] == {"average": 135.0, "min": 98.0, "max": 171.0}
+    assert (await upload(service, again, workout_complete="true"))["objects_written"] == 0
+
+
 @pytest.mark.parametrize("duration", ["45:60", "1:60:00"])
 def test_clock_rejects_invalid_fields(duration: str) -> None:
     with pytest.raises(ValidationError, match="invalid clock"):
         one(duration=duration)
+
+
+# ---- a workout sent as it ends, and again by the export ----------------------------
+#
+# Nothing sends a workout as it ends yet. These pin what the server would do today with such a
+# provisional one when the Health export brings the official. A workout is known by the text of
+# its start, its activity and its source. The end is not part of that.
+
+OFFICIAL = row(
+    at(13, 6), "Running", source="Watch", duration="44.5 min", energy="350 kcal", distance="5.2 km"
+)
+DAY = date(2026, 12, 13)
+BEFORE, AFTER = row(at(12, 6), "Yoga", source="Watch"), row(at(14, 6), "Yoga", source="Watch")
+# Where the official one sits in the upload of the export, which is always marked complete.
+PLACES = {
+    "alone": [OFFICIAL],
+    "middle": [BEFORE, OFFICIAL, AFTER],
+    "first": [OFFICIAL, AFTER],
+    "last": [BEFORE, OFFICIAL],
+}
+
+
+def moved(**seconds: int) -> dict[str, str]:
+    """The official start or end, some seconds later."""
+    return {
+        field: (datetime.fromisoformat(OFFICIAL[field]) + timedelta(seconds=by)).isoformat()
+        for field, by in seconds.items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [
+        ({}, {"alone": 1, "middle": 1, "first": 1, "last": 1}),
+        (moved(end=1), {"alone": 1, "middle": 1, "first": 1, "last": 1}),
+        (moved(end=-60), {"alone": 1, "middle": 1, "first": 1, "last": 1}),
+        ({"activity": "Corrida"}, {"alone": 2, "middle": 1, "first": 2, "last": 2}),
+        ({"source": ""}, {"alone": 2, "middle": 1, "first": 2, "last": 2}),
+        ({"start": "2026-12-13T09:00:00+00:00"}, {"alone": 2, "middle": 1, "first": 2, "last": 2}),
+        (moved(start=1), {"alone": 2, "middle": 1, "first": 1, "last": 2}),
+        (moved(start=-1), {"alone": 2, "middle": 1, "first": 2, "last": 1}),
+    ],
+    ids=[
+        "same times",
+        "ends 1 s later",
+        "ends 60 s sooner",
+        "activity in Portuguese",
+        "no source",
+        "same start, in UTC",
+        "starts 1 s later",
+        "starts 1 s sooner",
+    ],
+)
+async def test_how_many_stay_when_the_export_brings_a_provisional_workout(
+    change: dict[str, str], left: dict[str, int]
+) -> None:
+    found = {}
+    for place, sent in PLACES.items():
+        service = HealthService(MemoryStore(), TZ)
+        await upload(service, {**OFFICIAL, "energy": "340 kcal", "distance": "", **change})
+        for _ in range(2):  # importing the same file again changes nothing
+            await upload(service, *sent, workout_complete="true")
+        kept = await service.workouts(DAY, DAY)
+        found[place] = len(kept)
+        official = [w for w in kept if w["energy_kcal"] == 350.0]
+        assert [(w["activity"], w["distance_km"]) for w in official] == [("Running", 5.2)]
+    assert found == left
+
+
+async def test_a_double_lasts_until_the_export_has_a_newer_workout(service: HealthService) -> None:
+    async def count() -> int:
+        (week,) = await service.weekly_summary(date(2026, 12, 20))
+        done: int = week["workouts"]["count"]
+        return done
+
+    latest = row(at(15, 6), "Running", source="Watch")
+    await upload(service, {**latest, "activity": "Corrida"})
+    # Newer than all in the export: it stays, and alone, which is right.
+    await upload(service, row(at(14, 6), "Yoga"), workout_complete="true")
+    assert await count() == 2
+    # The export has it now, as its last one, and an upload never clears its own ends.
+    for _ in range(2):
+        await upload(service, row(at(14, 6), "Yoga"), latest, workout_complete="true")
+        assert await count() == 3
+    newer = row(at(16, 6), "Yoga")
+    await upload(service, row(at(14, 6), "Yoga"), latest, newer, workout_complete="true")
+    assert await count() == 3  # Yoga, Running, Yoga: the double is gone
+
+
+async def test_a_provisional_workout_that_comes_late_replaces_the_official_one(
+    service: HealthService,
+) -> None:
+    await upload(service, OFFICIAL, workout_complete="true")
+    await upload(service, {**OFFICIAL, "energy": "", "distance": ""})
+    (workout,) = await service.workouts(DAY, DAY)
+    assert (workout["energy_kcal"], workout["distance_km"]) == (None, None)
