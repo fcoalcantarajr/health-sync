@@ -275,6 +275,54 @@ async def test_workouts_arrive_whole(service: HealthService) -> None:
     assert await load(service, export_of(*elements)) == 0
 
 
+def heart_statistic(unit: str = "count/min", **values: str) -> str:
+    kept = {"average": "135.4", "minimum": "98", "maximum": "171", **values}
+    text = " ".join(f'{name}="{x}"' for name, x in kept.items() if x)
+    identifier = IDENTIFIERS["heart_rate"]
+    return f'<WorkoutStatistics type="{identifier}" {text} unit="{unit}"/>'
+
+
+async def test_a_workout_brings_its_heart_rate(service: HealthService) -> None:
+    """Its readings would say 120 to 130: Health merged them, and lost the ends."""
+    elements = [
+        workout("Running", "14 06:00:00", "14 07:00:00", heart_statistic()),
+        record("heart_rate", "14 06:10:00", "120", "count/min", "14 06:25:00"),
+        record("heart_rate", "14 06:30:00", "130", "count/min"),
+    ]
+    await load(service, export_of(*elements))
+    day = date(2026, 12, 14)
+    (found,) = await service.workouts(day, day)
+    assert found["heart_rate"] == {"average": 135.4, "min": 98.0, "max": 171.0}
+    assert await load(service, export_of(*elements)) == 0
+
+
+@pytest.mark.parametrize(
+    ("inner", "sent"),
+    [
+        (heart_statistic(), ("135.4000", "98.0000", "171.0000")),
+        (
+            heart_statistic("count/s", average="2", minimum="1.5", maximum="3"),
+            ("120.0000", "90.0000", "180.0000"),
+        ),
+        # all three or none: the server would refuse the rest, and the whole upload with it
+        (heart_statistic("bananas"), ("", "", "")),
+        (heart_statistic(minimum=""), ("", "", "")),
+        (heart_statistic(minimum="0"), ("", "", "")),
+        # of one part of the workout, not of all of it
+        (f"<WorkoutActivity>{heart_statistic()}</WorkoutActivity>", ("", "", "")),
+        ("", ("", "", "")),
+    ],
+)
+def test_the_heart_rate_of_a_workout_goes_in_bpm_or_blank(
+    inner: str, sent: tuple[str, str, str]
+) -> None:
+    export = export_of(workout("Running", "14 06:00:00", "14 07:00:00", inner))
+    ((_, body),) = bodies(export, 4_000_000, today=date(2027, 3, 1))
+    columns = json.loads(body)
+    assert tuple(columns[f"workout_hr_{name}"] for name in ("average", "min", "max")) == sent
+    assert len(IngestPayload.model_validate(columns).workouts) == 1
+
+
 async def test_older_exports_keep_the_totals_on_the_workout(service: HealthService) -> None:
     def older(activity: str, hour: int, energy: str, distance: str, *inner: str) -> str:
         totals = (

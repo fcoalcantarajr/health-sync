@@ -4,6 +4,7 @@ Nobody has seen yet what the Shortcuts app sends for a workout. Beyond the forma
 the texts here are what Apple's own formatters write in Portuguese and in English.
 """
 
+import json
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -18,7 +19,8 @@ from health_sync.service import HealthService
 from health_sync.store import MemoryStore
 
 TZ = ZoneInfo("America/Fortaleza")
-FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source")
+HEART = ("hr_average", "hr_min", "hr_max")
+FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source", *HEART)
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:
@@ -63,6 +65,9 @@ def test_each_row_is_a_workout() -> None:
         "energy_kcal": 350.0,
         "distance_km": 5.2,
         "source": "Watch",
+        "hr_average_bpm": None,
+        "hr_min_bpm": None,
+        "hr_max_bpm": None,
     }
     # blank lines: the duration comes from the start and the end, the rest is unknown
     assert (lift.activity, lift.duration_min, lift.energy_kcal) == ("Musculação", 60.0, 349.904)
@@ -169,6 +174,17 @@ def test_a_number_below_one_is_never_thousands() -> None:
     assert one(minutes=300, distance="0,497 km").distance_km == 0.497
 
 
+def heart(average: str, low: str, high: str) -> dict[str, str]:
+    """The heart rate columns of one workout."""
+    return dict(zip(HEART, (average, low, high), strict=True))
+
+
+def test_heart_rate_is_plain_numbers_in_bpm() -> None:
+    assert one(**heart("135,4", "98", "171.25")).heart_rate() == (135.4, 98.0, 171.25)
+    assert one(**heart("120", "120", "120")).heart_rate() == (120.0, 120.0, 120.0)
+    assert one().heart_rate() is None
+
+
 # ---- what is refused ------------------------------------------------------------
 
 
@@ -198,6 +214,25 @@ def test_unreadable_text_names_its_column_and_row(column: str, text: str) -> Non
     with pytest.raises(ValidationError, match=f"workout_{column} row 2: ") as caught:
         workouts(good, {**good, **row(at(14, 6)), column: text})
     assert caught.value.error_count() == 1
+
+
+@pytest.mark.parametrize(
+    ("sent", "message"),
+    [
+        (heart("135", "", "171"), "must come together"),
+        (heart("", "", "171"), "must come together"),
+        (heart("135", "140", "171"), "not between the minimum and maximum"),
+        (heart("172", "98", "171"), "not between the minimum and maximum"),
+        (heart("0", "0", "0"), "hr_average_bpm"),
+        (heart("135", "-98", "171"), "hr_min_bpm"),
+        (heart("135", "98", "inf"), "hr_max_bpm|workout_hr_max"),
+        (heart("nan", "98", "171"), "hr_average_bpm|workout_hr_average"),
+        (heart("135", "98", "171 bpm"), "workout_hr_max row 1: "),
+    ],
+)
+def test_a_heart_rate_that_cannot_be_is_refused(sent: dict[str, str], message: str) -> None:
+    with pytest.raises(ValidationError, match=message):
+        one(**sent)
 
 
 def test_every_unreadable_column_shows_in_one_answer() -> None:
@@ -374,6 +409,70 @@ async def test_heart_rate_of_a_workout_sent_as_columns(service: HealthService) -
     heart = workout["heart_rate"]
     assert (heart["average"], heart["min"], heart["max"]) == (135.0, 110.0, 160.0)
     assert heart["series"] == [{"minute": 1, "bpm": 110.0}, {"minute": 20, "bpm": 160.0}]
+
+
+DAY_14 = date(2026, 12, 14)
+
+
+async def shown(service: HealthService) -> list[dict[str, Any]]:
+    """The heart rate of the only workout of the 14th, in each tool that has it."""
+    (listed,) = await service.workouts(DAY_14, DAY_14)
+    (of_day,) = (await service.daily_summary(DAY_14))["workouts"]
+    (detailed,) = await service.workout_heart_rate(DAY_14, DAY_14)
+    return [w["heart_rate"] for w in (listed, of_day, detailed)]
+
+
+def long_reading() -> dict[str, object]:
+    """Two readings, and the second is the average of many minutes: its peak is not there."""
+    start = f"{at(14, 6, 1).isoformat()}\n{at(14, 6, 10).isoformat()}"
+    end = f"{at(14, 6, 1).isoformat()}\n{at(14, 6, 27).isoformat()}"
+    return {"heart_rate_start": start, "heart_rate_end": end, "heart_rate_value": "110\n140"}
+
+
+async def test_the_heart_rate_that_came_with_the_workout_wins(service: HealthService) -> None:
+    await upload(service, row(at(14, 6), **heart("135.44", "98", "171")), **long_reading())
+    listed, of_day, detailed = await shown(service)
+    assert listed == of_day == {"average": 135.4, "min": 98.0, "max": 171.0}
+    assert detailed == {
+        **listed,
+        "readings": 2,
+        "minutes_per_point": 1,
+        "series": [{"minute": 1, "bpm": 110.0}, {"minute": 10, "bpm": 140.0}],
+    }
+
+
+async def test_without_it_every_tool_goes_by_the_readings(service: HealthService) -> None:
+    await upload(service, row(at(14, 6)), **long_reading())
+    listed, of_day, detailed = await shown(service)
+    assert listed == of_day == {"average": 125.0, "min": 110.0, "max": 140.0}
+    assert detailed.items() >= listed.items()
+
+
+async def test_a_workout_without_readings(service: HealthService) -> None:
+    await upload(service, row(at(14, 6)))
+    assert await shown(service) == [None, None, None]
+    await upload(service, row(at(14, 6), **heart("135", "98", "171")))
+    listed, of_day, detailed = await shown(service)
+    assert listed == of_day == {"average": 135.0, "min": 98.0, "max": 171.0}
+    assert detailed == {**listed, "readings": 0, "minutes_per_point": 1, "series": []}
+
+
+async def test_a_workout_kept_before_the_heart_rate_is_completed_by_the_next_import(
+    service: HealthService, store: MemoryStore
+) -> None:
+    await upload(service, row(at(14, 6), source="Watch"), **long_reading())
+    (path,) = [k for k in store.objects if k.startswith("workouts/")]
+    old = json.loads(store.objects[path])
+    for kept in old.values():
+        for field in HEART:
+            del kept[f"{field}_bpm"]
+    store.objects[path] = json.dumps(old)
+    assert (await shown(service))[0] == {"average": 125.0, "min": 110.0, "max": 140.0}
+
+    again = row(at(14, 6), source="Watch", **heart("135", "98", "171"))
+    assert (await upload(service, again, workout_complete="true"))["objects_written"] == 1
+    assert (await shown(service))[0] == {"average": 135.0, "min": 98.0, "max": 171.0}
+    assert (await upload(service, again, workout_complete="true"))["objects_written"] == 0
 
 
 @pytest.mark.parametrize("duration", ["45:60", "1:60:00"])

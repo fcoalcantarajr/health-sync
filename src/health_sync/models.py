@@ -88,6 +88,9 @@ class Sample(BaseModel):
         return f"{self.start.isoformat()}|{self.end.isoformat()}|{self.source or ''}"
 
 
+Bpm = Annotated[float | None, Field(gt=0, allow_inf_nan=False)]
+
+
 class Workout(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
@@ -98,8 +101,20 @@ class Workout(BaseModel):
     energy_kcal: float | None = None
     distance_km: float | None = None
     source: str | None = None
+    # What Health itself keeps with the workout: all three, or none.
+    hr_average_bpm: Bpm = None
+    hr_min_bpm: Bpm = None
+    hr_max_bpm: Bpm = None
 
-    @field_validator("duration_min", "energy_kcal", "distance_km", mode="before")
+    @field_validator(
+        "duration_min",
+        "energy_kcal",
+        "distance_km",
+        "hr_average_bpm",
+        "hr_min_bpm",
+        "hr_max_bpm",
+        mode="before",
+    )
     @classmethod
     def _number(cls, raw: object) -> float | None:
         if raw is None or (isinstance(raw, str) and not raw.strip()):
@@ -115,7 +130,19 @@ class Workout(BaseModel):
         if self.duration_min is None:
             minutes = (self.end - self.start).total_seconds() / 60
             object.__setattr__(self, "duration_min", round(minutes, 1))
+        if heart := self.heart_rate():
+            average, low, high = heart
+            if not low <= average <= high:
+                raise ValueError("the average heart rate is not between the minimum and maximum")
+        elif self.hr_average_bpm or self.hr_min_bpm or self.hr_max_bpm:
+            raise ValueError("the average, minimum and maximum heart rate must come together")
         return self
+
+    def heart_rate(self) -> tuple[float, float, float] | None:
+        """The average, minimum and maximum that came with the workout."""
+        if self.hr_average_bpm is None or self.hr_min_bpm is None or self.hr_max_bpm is None:
+            return None
+        return self.hr_average_bpm, self.hr_min_bpm, self.hr_max_bpm
 
     def key(self) -> str:
         return f"{self.start.isoformat()}|{self.activity}|{self.source or ''}"
@@ -217,7 +244,10 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
 
 WORKOUT = "workout"  # the column prefix of workouts, as a metric's key is for samples
 HEARTBEATS = "heartbeats"
-WORKOUT_FIELDS = ("start", "end", "activity", "duration", "energy", "distance", "source")
+WORKOUT_FIELDS = (
+    *("start", "end", "activity", "duration", "energy", "distance", "source"),
+    *("hr_average", "hr_min", "hr_max"),  # plain numbers, in bpm
+)
 _WORKOUT_REQUIRED = ("start", "end", "activity")
 
 # Units as iOS writes them in Portuguese and English, in lower case and in the singular.
@@ -329,6 +359,9 @@ def columns_to_workouts(data: dict[str, object]) -> list[dict[str, object]]:
                 "energy_kcal": read("energy", i, _amount, _KCAL, length * _MAX_KCAL_PER_MINUTE),
                 "distance_km": read("distance", i, _amount, _KM, length * _MAX_KM_PER_MINUTE),
                 "source": read("source", i, str),
+                "hr_average_bpm": read("hr_average", i, parse_number),
+                "hr_min_bpm": read("hr_min", i, parse_number),
+                "hr_max_bpm": read("hr_max", i, parse_number),
             }
         )
     if problems:

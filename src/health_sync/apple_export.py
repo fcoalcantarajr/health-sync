@@ -186,6 +186,23 @@ def _total(workout: ElementTree.Element, name: str) -> str:
     return f"{total:.4f} {workout.get(f'{name}Unit')}" if total else ""
 
 
+def _heart_rate(workout: ElementTree.Element) -> dict[str, str]:
+    """The average, minimum and maximum heart rate of a workout, in bpm, or blanks.
+
+    The readings in the file cannot replace them. Of some workouts it has a single reading for
+    many minutes, with their average, and the peak is only here.
+    """
+    metric = METRICS["heart_rate"]
+    found = workout.find(f"WorkoutStatistics[@type='{IDENTIFIERS['heart_rate']}']")
+    names = {"hr_average": "average", "hr_min": "minimum", "hr_max": "maximum"}
+    if found is None or not metric.knows(unit := found.get("unit")):
+        return dict.fromkeys(names, "")
+    values = {field: float(found.get(x) or 0) for field, x in names.items()}
+    if not all(values.values()):  # the server takes all three or none
+        return dict.fromkeys(names, "")
+    return {field: f"{metric.convert(value, unit):.4f}" for field, value in values.items()}
+
+
 class Export:
     """What an export has for the server, under the server's keys.
 
@@ -251,6 +268,7 @@ class Export:
                 or _total(element, "totalEnergyBurned"),
                 "distance": _amounts(element, "Distance") or _total(element, "totalDistance"),
                 "source": _source(element.get("sourceName", "")),
+                **_heart_rate(element),
             }
         )
 
