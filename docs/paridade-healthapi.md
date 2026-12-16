@@ -45,7 +45,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 
 O health-sync também aceita `oxygen` (oxigênio no sangue).
 
-"Servidor pronto" não é "conferido": as unidades e os rótulos que o iPhone manda nesses tipos ainda não foram vistos num envio real.
+"Servidor pronto" não é "conferido": o servidor já entende as unidades e os rótulos que o iPhone manda, mas falta comparar os números com os do app Saúde.
 
 ## O que já foi feito
 

@@ -172,7 +172,7 @@ Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "No
 
 Use a chave no JSON e o nome em inglês no arquivo do atalho. Os nomes em português ajudam a localizar a opção no aparelho e podem variar com o iOS. O catálogo descreve o contrato do servidor. A presença de uma linha não garante que o Atalhos ofereça aquela busca.
 
-Os exemplos são fictícios. A unidade é a da consulta. O envio pode usar outra unidade aceita em `metrics.py`, como metros para distância ou `count/min` para frequência cardíaca. Para eventos, o servidor conta registros. Para atenção plena, calcula o intervalo entre início e fim. Os percentuais esperados vão de 0 a 100. Confira a escala antes de habilitar um tipo novo.
+Os exemplos são fictícios. A unidade é a da consulta. O iPhone usa o nome que o HealthKit dá a ela, e o servidor reconhece os dois: `Cal` na energia, `count/min` nas frequências, `dBASPL` no som, `degC` na temperatura, `km/hr` na velocidade de caminhada, `mL/min·kg` no preparo cardiorrespiratório, `kcal/hr·kg` no esforço físico e `count` no índice de massa corporal. Num iPhone de outra região pode vir outra unidade, como `mi` ou `lb`, e o servidor converte. Percentuais vão de 0 a 100: `0,5` é meio por cento. Para eventos, o servidor conta registros. Para atenção plena, calcula o intervalo entre início e fim.
 
 | Chave | Nome no arquivo | Nome esperado no iPhone | Exemplo | Unidade na consulta |
 |---|---|---|---|---|
