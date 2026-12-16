@@ -156,7 +156,7 @@ BEFORE, AFTER = (WATCH, 590, 591, 1), (WATCH, 620, 621, 7)
 
 
 async def test_a_walk_recorded_twice_counts_twice(service: HealthService, kind: Any) -> None:
-    # Alike to the last field, yet two samples in Health, and HealthKit adds both.
+    # Alike to the last field, yet two samples in Health, and the app counts both.
     walk = (WATCH, 601, 605, 100)
     await send(service, kind, BEFORE, walk, AFTER)  # one, as stored before there were copies
     assert await day_value(service, kind, DAY) == 108
