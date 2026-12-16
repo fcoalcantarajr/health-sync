@@ -45,7 +45,7 @@ Se a conexão cair no meio, rode o mesmo comando de novo.
 
 ## Batimento a batimento
 
-Cada leitura de VFC do Watch guarda os batimentos de mais ou menos um minuto. Eles vão como uma série ligada à leitura pelo mesmo início, fim e origem. O servidor guarda um objeto por dia, separado dos tipos, e `get_heartbeats` mostra até 7 dias por consulta. O formato no `POST /ingest`:
+Cada leitura de VFC do Watch guarda os batimentos de mais ou menos um minuto. Eles vão como uma série ligada à leitura pelo mesmo início, fim e origem. O servidor guarda um objeto por dia, separado dos tipos, e `get_heartbeats` mostra até 7 dias e 100 séries por consulta. Se houver mais séries do que o limite pedido, a resposta avisa e diz quantas são. O formato no `POST /ingest`:
 
 ```json
 {
@@ -60,7 +60,9 @@ Cada leitura de VFC do Watch guarda os batimentos de mais ou menos um minuto. El
 }
 ```
 
-Cada batimento é um par: os segundos depois do início e o `bpm` daquele instante. O `bpm` vai junto porque a gravação perde batimentos. Ele vem do intervalo real anterior, então um intervalo bem maior do que ele indica é um buraco: no exemplo, entre 2,9 s e 5,9 s. A ferramenta separa os trechos sem buraco, para ninguém calcular a variação por cima dele. Batimento fora de ordem ou fora do intervalo da leitura recusa o envio com 422.
+Cada batimento é um par: os segundos depois do início e o `bpm` daquele instante. O `bpm` vai junto porque a gravação perde batimentos. Ele vem do intervalo real anterior, então um intervalo bem maior do que ele indica é um buraco: no exemplo, entre 2,9 s e 5,9 s. A ferramenta separa os trechos sem buraco, para ninguém calcular a variação por cima dele. Batimento que não é número, fora de ordem ou fora do intervalo da leitura recusa o envio com 422, e a resposta diz qual.
+
+O importador manda também `"heartbeats_complete": "true"`: como nos outros tipos, o servidor apaga as séries guardadas entre a primeira e a última do envio que não vieram nele.
 
 ## O que não vai
 
