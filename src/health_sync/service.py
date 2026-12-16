@@ -37,6 +37,7 @@ MAX_SAMPLES = 5000
 MAX_WEEKS = 12
 MAX_HR_POINTS = 120
 SESSION_GAP = timedelta(hours=1)
+MERGE_WINDOW = 15 * 60  # seconds; see merged_sum
 TrendStat = Literal["value", "min", "max"]
 # The goals of one metric over time. The key is the local date a goal took effect, to hold
 # until the next, or "first/last", the days an import lists: it speaks for those days only.
@@ -126,6 +127,71 @@ def latest_versions(samples: Iterable[Sample]) -> list[Sample]:
     return list(latest.values())
 
 
+def _source_rank(source: str) -> tuple[int, str]:
+    """Priority of a source, lowest first.
+
+    The Shortcut does not send the order set in the Health app, so this assumes the usual
+    one: the Watch, then the iPhone, then everything else. A reading without source is last.
+    """
+    name = source.lower()
+    return (0 if "watch" in name else 1 if "iphone" in name else 2 if name else 3), name
+
+
+def _merge_windows(sample: Sample) -> dict[int, float]:
+    """The clock quarter-hours a sample touches, with the share of its time in each.
+
+    They are numbered from the epoch. Time zones are whole quarter-hours away from UTC, so
+    the edges are also those of the local clock.
+    """
+    start, end = sample.start.timestamp(), sample.end.timestamp()
+    first = int(start // MERGE_WINDOW)
+    if start == end:
+        return {first: 1.0}
+    return {
+        n: (min(end, (n + 1) * MERGE_WINDOW) - max(start, n * MERGE_WINDOW)) / (end - start)
+        for n in range(first, math.ceil(end / MERGE_WINDOW))
+    }
+
+
+def _readings(metric: Metric, samples: Iterable[Sample]) -> list[Sample] | None:
+    """The readings of a day that merges its sources; None for a day that counts whole.
+
+    Nothing else decides what a day is, so both sides of a midnight agree on who counts a
+    sample that crosses it. A total loaded by day tells neither who recorded it nor when, and
+    keeps its day whole. Units nobody can read have no say.
+    """
+    readable = [x for x in samples if metric.knows(x.unit)]
+    if not metric.merge_sources or any(x.daily_aggregate for x in readable):
+        return None
+    return readable
+
+
+def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
+    """The total of something that two devices record at once, as the Health app counts it.
+
+    In each clock quarter-hour only one source counts: the one with the highest priority
+    among those with a sample there. It does not matter whether the samples overlap or which
+    device recorded more. A sample that runs past the quarter-hour is split by time.
+    """
+    windows: dict[int, dict[tuple[int, str], float]] = defaultdict(lambda: defaultdict(float))
+    for x in samples:
+        value, rank = metric.convert(float(x.value), x.unit), _source_rank(x.source or "")
+        for window, share in _merge_windows(x).items():
+            windows[window][rank] += value * share
+    return sum(by_source[min(by_source)] for by_source in windows.values())
+
+
+def _part(sample: Sample, start: datetime, end: datetime) -> Sample:
+    """What a sample recorded between `start` and `end`, its value split by time."""
+    low, high = max(sample.start, start), min(sample.end, end)
+    if (low, high) == (sample.start, sample.end):
+        return sample
+    share = (high - low) / (sample.end - sample.start)
+    return sample.model_copy(
+        update={"start": low, "end": high, "value": float(sample.value) * share}
+    )
+
+
 def sleep_sessions(samples: Iterable[Sample], gap: timedelta = SESSION_GAP) -> list[list[Sample]]:
     """Split sleep samples into sessions: runs with no break longer than `gap`."""
     sessions: list[list[Sample]] = []
@@ -186,10 +252,12 @@ class DayStats:
     samples: int = 0
 
 
-def _round(value: float, integer: bool = False) -> float:
-    if integer:
-        return float(round(value))
-    return round(value, 2 if abs(value) < 10 else 1)
+def _round(value: float, integer: bool = False, cut: bool = False) -> float:
+    """`value` with the digits the tools show; `cut` drops the others instead of rounding."""
+    digits = 0 if integer else 2 if abs(value) < 10 else 1
+    if cut:
+        return math.floor(round(value * 10**digits, 6)) / 10**digits
+    return float(round(value, digits))
 
 
 def stood(value: str) -> bool:
@@ -229,6 +297,10 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
             x.start.replace(minute=0, second=0, microsecond=0) for x in items if stood(str(x.value))
         }
         return DayStats(float(len(hours)), samples=len(items))
+    if _readings(metric, items) is not None:
+        # The Health app shows 55.5 steps as 55 and 0.619 km as 0.61.
+        total = _round(merged_sum(metric, items), metric.integer, cut=True)
+        return DayStats(total, samples=len(items))
     values = [metric.convert(float(x.value), x.unit) for x in items]
     if metric.kind == "sum":
         return DayStats(_round(sum(values), metric.integer), samples=len(values))
@@ -575,7 +647,11 @@ class HealthService:
 
     async def _samples(self, kind: str, day: date) -> list[Sample]:
         raw = await self._get(f"samples/{kind}/{day.isoformat()}.json") or {}
-        return [Sample.model_validate(item) for item in raw.values()]
+        # Totals loaded by day before the mark existed get it here, and look like the others.
+        return [
+            Sample.model_validate({**x, "daily_aggregate": _daily_aggregate(x)})
+            for x in raw.values()
+        ]
 
     async def _workouts(self, day: date) -> list[Workout]:
         raw = await self._get(f"workouts/{day.isoformat()}.json") or {}
@@ -583,12 +659,42 @@ class HealthService:
         return sorted(items, key=lambda w: w.start)
 
     async def _stats(self, metric: Metric, day: date) -> DayStats | None:
-        return day_stats(metric, await self._samples(metric.key, day))
+        samples = await self._samples(metric.key, day)
+        return day_stats(metric, await self._split_at_midnight(metric, day, samples))
+
+    async def _split_at_midnight(
+        self, metric: Metric, day: date, samples: list[Sample]
+    ) -> list[Sample]:
+        """The samples filed under `day`, cut to what the Health app counts in that day.
+
+        A sample is filed whole under the day it starts, and the Health app splits one that
+        crosses midnight. Here that takes readings on both sides: next to a day that counts
+        whole, it stays where it started. So the day before is read too, even if no sample
+        starts today, and the day after only when a sample runs into it.
+        """
+        today = _readings(metric, samples)
+        if today is None or day in (date.min, date.max):
+            return samples
+        start = datetime(day.year, day.month, day.day, tzinfo=self._tz)
+        end = start + timedelta(days=1)
+        eve = _readings(metric, await self._samples(metric.key, day - timedelta(days=1)))
+        crossing = [x for x in eve or [] if x.end > start]
+        if any(x.end > end for x in today):
+            after = await self._samples(metric.key, day + timedelta(days=1))
+            if _readings(metric, after) is None:
+                end = max(x.end for x in today)
+        # The day that takes the rest of a sample takes all of it: no later day looks this far back.
+        return [_part(x, start, x.end) for x in crossing] + [_part(x, x.start, end) for x in today]
 
     async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
         """The stats of each day in `span` that has data, reading only days on file."""
         on_file = set(_days_on_file(await self._list(f"samples/{metric.key}/")))
-        days = [day for day in span if day in on_file]
+        days = [
+            day
+            for day in span
+            if day in on_file
+            or (metric.merge_sources and day > date.min and day - timedelta(days=1) in on_file)
+        ]
         stats = await _gather(self._stats(metric, day) for day in days)
         return {day: x for day, x in zip(days, stats, strict=True) if x is not None}
 
@@ -794,7 +900,7 @@ class HealthService:
         samples = await self._samples(metric.key, day)
         if not samples:
             return None
-        stats = day_stats(metric, samples)
+        stats = day_stats(metric, await self._split_at_midnight(metric, day, samples))
         newest = max(samples, key=lambda x: x.end)
         # With every unit unknown the day has no total: the newest sample goes as it came.
         if metric.kind == "mean" or stats is None or not metric.knows(newest.unit):

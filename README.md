@@ -13,7 +13,8 @@ O atalho atual envia passos, FC em repouso, VFC e sono. O servidor já entende o
 
 | Tipo de dado | Regra do dia |
 |---|---|
-| Totais (passos, energia, minutos de exercício) | soma |
+| Totais (energia, minutos de exercício) | soma |
+| Passos, distância e lances de escada | soma, contando um só aparelho em cada 15 minutos: o Watch ou, sem ele, o iPhone |
 | Leituras (FC, VFC, peso, velocidade ao caminhar) | média, menor e maior valor |
 | FC em repouso e FC ao caminhar | a leitura mais nova do dia em cada relógio |
 | Som ambiente e dos fones | média da energia do som, em que cada leitura pesa o tempo que durou; menor e maior valor |

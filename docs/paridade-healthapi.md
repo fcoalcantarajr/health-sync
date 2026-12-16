@@ -30,7 +30,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 
 | Grupo | HealthAPI → health-sync | Situação |
 |---|---|---|
-| Atividade | `stepCount` → `steps` | No ar; ainda soma iPhone e Watch em dobro |
+| Atividade | `stepCount` → `steps` | No ar; só os dias da carga do histórico, sem origem, ainda somam iPhone e Watch |
 | Atividade | `distanceWalkingRunning` → `distance`, `flightsClimbed` → `flights`, `activeEnergyBurned` → `active_energy`, `basalEnergyBurned` → `basal_energy`, `exerciseTime` → `exercise_min`, `appleStandTime` → `stand_min`, `appleStandHours` → `stand_hours`, `timeInDaylight` → `daylight_min`, `mindfulSession` → `mindful_min` | Servidor pronto |
 | Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | Servidor pronto; a origem é a exportação do app Saúde, porque o app Atalhos não lê metas |
 | Coração | `restingHeartRate` → `resting_hr`, `heartRateVariability` → `hrv` | No ar |
