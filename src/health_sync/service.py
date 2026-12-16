@@ -171,20 +171,20 @@ def _merge_windows(sample: Sample) -> dict[int, float]:
 
 
 def _readings(metric: Metric, samples: Iterable[Sample]) -> list[Sample] | None:
-    """The readings of a day that merges its sources; None for a day that counts whole.
+    """The readings of a day that adds up one source at a time; None for any other day.
 
     Nothing else decides what a day is, so both sides of a midnight agree on who counts a
     sample that crosses it. A total loaded by day tells neither who recorded it nor when, and
     keeps its day whole. Units nobody can read have no say.
     """
     readable = [x for x in samples if metric.knows(x.unit)]
-    if not metric.merge_sources or any(x.daily_aggregate for x in readable):
+    if metric.kind != "sum" or any(x.daily_aggregate for x in readable):
         return None
     return readable
 
 
 def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
-    """The total of something that two devices record at once, as the Health app counts it.
+    """The total of a day, as the Health app counts it, though two devices may record at once.
 
     In each clock quarter-hour only one source counts: the one with the highest priority
     among those with a sample there. It does not matter whether the samples overlap or which
@@ -728,7 +728,7 @@ class HealthService:
             day
             for day in span
             if day in on_file
-            or (metric.merge_sources and day > date.min and day - timedelta(days=1) in on_file)
+            or (metric.kind == "sum" and day > date.min and day - timedelta(days=1) in on_file)
         ]
         stats = await _gather(self._stats(metric, day) for day in days)
         return {day: x for day, x in zip(days, stats, strict=True) if x is not None}

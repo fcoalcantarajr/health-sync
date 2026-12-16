@@ -15,7 +15,7 @@ from types import MappingProxyType
 from typing import Literal, get_args
 
 # How the samples of one day become one number:
-#   sum      total of the values (steps, energy)
+#   sum      total of the values, one source at a time; see service.merged_sum (steps, energy)
 #   mean     average, minimum and maximum of the readings (heart rate)
 #   minutes  minutes covered by the samples, overlaps once (mindful minutes)
 #   count    number of samples (notifications)
@@ -77,7 +77,6 @@ class Metric:
     versioned: bool = False  # the Watch rewrites the day's reading; only the newest counts
     equivalent_level: bool = False  # decibels are logarithmic: average their energy over time
     nightly: bool = False  # measured during sleep: belongs to the night it ended, like sleep
-    merge_sources: bool = False  # iPhone and Watch both record it: count one at a time
 
     @property
     def numeric(self) -> bool:
@@ -123,15 +122,9 @@ _BMI = {"count": 1.0}
 _MET = {"kcal/hr·kg": 1.0}
 
 _ALL = (
-    Metric("steps", "Steps", "sum", "count", "steps", integer=True, merge_sources=True),
+    Metric("steps", "Steps", "sum", "count", "steps", integer=True),
     Metric(
-        "distance",
-        "Walking + Running Distance",
-        "sum",
-        "km",
-        "walking + running distance",
-        _KM,
-        merge_sources=True,
+        "distance", "Walking + Running Distance", "sum", "km", "walking + running distance", _KM
     ),
     Metric(
         "flights",
@@ -140,7 +133,6 @@ _ALL = (
         "count",
         "flights of stairs climbed",
         integer=True,
-        merge_sources=True,
     ),
     Metric("active_energy", "Active Calories", "sum", "kcal", "active energy burned", _ENERGY),
     Metric("basal_energy", "Resting Calories", "sum", "kcal", "resting energy burned", _ENERGY),

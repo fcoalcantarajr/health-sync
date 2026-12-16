@@ -24,7 +24,10 @@ def minute(m: float) -> datetime:
     return datetime(2026, 3, 10, tzinfo=TZ) + timedelta(minutes=m)
 
 
-@pytest.fixture(params=["steps", "distance", "flights"])
+TOTALS = [key for key, metric in METRICS.items() if metric.kind == "sum"]
+
+
+@pytest.fixture(params=TOTALS)
 def kind(request: pytest.FixtureRequest) -> Any:
     return request.param
 
@@ -203,8 +206,23 @@ def test_distance_merges_after_converting_the_units() -> None:
     assert stats is not None and stats.value == 0.75
 
 
-def test_energy_still_adds_up() -> None:
-    assert total("active_energy", (WATCH, 601, 606, 1), (IPHONE, 601, 606, 2)) == 3
+def test_the_totals_are_the_types_that_healthkit_adds_up() -> None:
+    assert TOTALS == [
+        "steps",
+        "distance",
+        "flights",
+        "active_energy",
+        "basal_energy",
+        "exercise_min",
+        "stand_min",
+        "daylight_min",
+    ]
+
+
+def test_a_workout_app_next_to_the_watch_counts_once() -> None:
+    # An app saves the whole workout as one sample, while the Watch records minute by minute.
+    watch = [(WATCH, 600 + i, 601 + i, 5) for i in range(45)]
+    assert total("active_energy", *watch, (APP, 600, 645, 250)) == 225
 
 
 async def test_every_total_merges_and_raw_samples_stay(service: HealthService, kind: Any) -> None:
