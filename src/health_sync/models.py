@@ -8,8 +8,9 @@ normalise those before anything else sees them.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable, Mapping
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated
 
 from pydantic import (
@@ -315,7 +316,36 @@ Goal = Annotated[
 ]
 
 
-class IngestPayload(BaseModel):
+class ActivityGoals(BaseModel):
+    """The daily activity goals, in kcal, minutes and hours. Missing or blank says nothing."""
+
+    goal_active_energy: Goal = None
+    goal_exercise_min: Goal = None
+    goal_stand_hours: Goal = None
+
+    def by_metric(self) -> dict[MetricKey, float | None]:
+        return {
+            "active_energy": self.goal_active_energy,
+            "exercise_min": self.goal_exercise_min,
+            "stand_hours": self.goal_stand_hours,
+        }
+
+
+def _iso_date(raw: object) -> date:
+    if not isinstance(raw, str):
+        raise ValueError("must be text such as 2026-07-05")
+    return date.fromisoformat(raw)
+
+
+class DayGoals(ActivityGoals):
+    """The goals of one day, as the Health export lists them."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    day: Annotated[date, Field(alias="date"), BeforeValidator(_iso_date)]
+
+
+class IngestPayload(ActivityGoals):
     """Accepts `samples` (one object per sample) and/or flat columns per type.
 
     The same goes for `workouts` and the `workout_*` columns.
@@ -331,10 +361,8 @@ class IngestPayload(BaseModel):
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
     complete: frozenset[str] = frozenset()
-    # Daily activity goals, in kcal, minutes and hours. Missing or blank changes nothing.
-    goal_active_energy: Goal = None
-    goal_exercise_min: Goal = None
-    goal_stand_hours: Goal = None
+    # Goals of past days. The `goal_*` fields outside the list hold from today on.
+    goals: list[DayGoals] = Field(default_factory=list)
     # Sent once every type went through, so the Shortcut can skip a run too soon after.
     sync_finished: bool = False
     # Which Shortcut sent it. An old copy may stay on the phone after a new one is out.
@@ -356,12 +384,26 @@ class IngestPayload(BaseModel):
         merged["complete"] = complete_types(data)
         return merged
 
+    @field_validator("goals")
+    @classmethod
+    def _one_goal_per_day(cls, rows: list[DayGoals]) -> list[DayGoals]:
+        seen: dict[tuple[date, MetricKey], float] = {}
+        for row in rows:
+            for key, goal in row.by_metric().items():
+                if goal is not None and seen.setdefault((row.day, key), goal) != goal:
+                    raise ValueError(f"{row.day} comes twice, with different goals for {key}")
+        return rows
+
     @property
-    def goals(self) -> dict[MetricKey, float]:
-        """The goals in this upload, by the metric each one is about."""
-        sent: dict[MetricKey, float | None] = {
-            "active_energy": self.goal_active_energy,
-            "exercise_min": self.goal_exercise_min,
-            "stand_hours": self.goal_stand_hours,
-        }
-        return {key: goal for key, goal in sent.items() if goal is not None}
+    def goals_from_today(self) -> dict[MetricKey, float]:
+        return {key: goal for key, goal in self.by_metric().items() if goal is not None}
+
+    @property
+    def goals_by_day(self) -> dict[MetricKey, dict[date, float | None]]:
+        """The `goals` list, by metric. None is a listed day that came without that goal."""
+        days: dict[MetricKey, dict[date, float | None]] = defaultdict(dict)
+        for row in self.goals:
+            for key, goal in row.by_metric().items():
+                if goal is not None or row.day not in days[key]:
+                    days[key][row.day] = goal
+        return days
