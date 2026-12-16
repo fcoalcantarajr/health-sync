@@ -6,6 +6,7 @@ Layout in the bucket (one JSON object per metric per local day):
     workouts/<YYYY-MM-DD>.json         {workout_key: workout}
     meta/status.json                   last ingest info, unit checks per sample object
     meta/goals.json                    {metric: {local date it took effect: goal}}
+                                       plus the imported days; see GoalHistory
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
 without double counting. Sleep and other nightly samples are filed under the night
@@ -37,6 +38,10 @@ MAX_WEEKS = 12
 MAX_HR_POINTS = 120
 SESSION_GAP = timedelta(hours=1)
 TrendStat = Literal["value", "min", "max"]
+# The goals of one metric over time. The key is the local date a goal took effect, to hold
+# until the next, or "first/last", the days an import lists: it speaks for those days only.
+# A None in an import marks days it lists without this goal.
+GoalHistory = dict[str, float | None]
 
 # What the weekly summary covers: the daily picture, not the gait details.
 WEEKLY_METRICS: tuple[MetricKey, ...] = (
@@ -283,15 +288,65 @@ def _date_range(start: date, end: date, limit: int | None = MAX_RANGE_DAYS) -> l
     return [start + timedelta(days=i) for i in range(days)]
 
 
-def goal_on(history: dict[str, float], day: date) -> float | None:
-    """The goal in force on `day`: the newest one that had taken effect by then."""
-    started = [since for since in history if since <= day.isoformat()]
-    return history[max(started)] if started else None
+def goal_on(history: GoalHistory, day: date) -> float | None:
+    """The goal in force on `day`.
+
+    An import rules on the days it lists. Where it lists one without this goal, the last
+    goal known by then still holds. On any other day the import changes nothing.
+    """
+    at = day.isoformat()
+    listed = [x for x in history if "/" in x and x[:10] <= at <= x[-10:]]
+    if listed and (goal := history[listed[0]]) is not None:
+        return goal
+    # The last ten characters are the latest date an entry speaks for.
+    known = [
+        x
+        for x, goal in history.items()
+        if goal is not None and x[-10:] <= at and (listed or "/" not in x)
+    ]
+    return history[max(known, key=lambda x: (x[-10:], "/" in x))] if known else None
 
 
-def with_goal(history: dict[str, float], day: date, goal: float) -> dict[str, float]:
-    """`history` with `goal` in force from `day`; the same history if it already was."""
-    return history if goal_on(history, day) == goal else {**history, day.isoformat(): goal}
+def _without_imports(history: GoalHistory) -> GoalHistory:
+    return {x: goal for x, goal in history.items() if "/" not in x}
+
+
+def _imported_days(history: GoalHistory) -> dict[date, float | None]:
+    days: dict[date, float | None] = {}
+    for x, goal in history.items():
+        if "/" in x:
+            first, last = map(date.fromisoformat, x.split("/"))
+            days |= dict.fromkeys(_date_range(first, last, limit=None), goal)
+    return days
+
+
+def _as_runs(days: dict[date, float | None]) -> GoalHistory:
+    """Consecutive days with the same goal as one entry, so that only changes are stored."""
+    runs: list[tuple[date, date, float | None]] = []
+    for day in sorted(days):
+        if runs and runs[-1][1] + timedelta(days=1) == day and runs[-1][2] == days[day]:
+            runs[-1] = (runs[-1][0], day, days[day])
+        else:
+            runs.append((day, day, days[day]))
+    return {f"{first}/{last}": goal for first, last, goal in runs}
+
+
+def with_goal(history: GoalHistory, day: date, goal: float) -> GoalHistory:
+    """`history` with `goal` in force from `day` on, whatever an import said of those days."""
+    since = _without_imports(history)
+    if goal_on(since, day) != goal:
+        since[day.isoformat()] = goal
+    return since | _as_runs({d: x for d, x in _imported_days(history).items() if d < day})
+
+
+def with_days(history: GoalHistory, days: dict[date, float | None]) -> GoalHistory:
+    """`history` with an import of `days`. A day without a goal never erases a stored one.
+
+    Each day stands alone, so the order of the imports, or sending one again, is no matter.
+    """
+    stored = _imported_days(history)
+    new = {day: goal for day, goal in days.items() if goal is not None or day not in stored}
+    return _without_imports(history) | _as_runs(stored | new)
 
 
 def goal_out(metric: Metric, goal: float, value: float | None) -> dict[str, Any]:
@@ -441,14 +496,19 @@ class HealthService:
             runs = await self._runs(payload)
             for key in runs:
                 files.setdefault(key, {})
-            if payload.goals:
+            if payload.goals or payload.goals_from_today:
                 # Saved like the samples: under the lock and the shield, and only if changed.
                 stored = await self._goals()
                 today = self.today()
-                files["meta/goals.json"] = {
-                    key: with_goal(stored.get(key, {}), today, goal)
-                    for key, goal in payload.goals.items()
+                goals: dict[str, GoalHistory] = {
+                    metric: with_days(stored.get(metric, {}), days)
+                    for metric, days in payload.goals_by_day.items()
                 }
+                for metric, goal in payload.goals_from_today.items():
+                    goals[metric] = with_goal(
+                        goals.get(metric) or stored.get(metric, {}), today, goal
+                    )
+                files["meta/goals.json"] = goals
             for key in kept:
                 del files[key]
             # Shielded so that cancelling the request (a client hanging up) does not
@@ -514,8 +574,7 @@ class HealthService:
 
     # ---- read side --------------------------------------------------------
 
-    async def _goals(self) -> dict[MetricKey, dict[str, float]]:
-        """Each metric's goals by the local date they took effect."""
+    async def _goals(self) -> dict[MetricKey, GoalHistory]:
         return await self._get("meta/goals.json") or {}
 
     async def _samples(self, kind: str, day: date) -> list[Sample]:
@@ -775,7 +834,7 @@ class HealthService:
         series: dict[MetricKey, dict[date, DayStats]],
         nights: dict[date, list[Sample]],
         workouts: list[Workout],
-        goals: dict[MetricKey, dict[str, float]],
+        goals: dict[MetricKey, GoalHistory],
     ) -> dict[str, Any]:
         days = [monday + timedelta(days=i) for i in range(7)]
         metrics: dict[str, Any] = {}

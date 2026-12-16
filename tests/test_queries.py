@@ -1,6 +1,7 @@
 """Unbroken uploads and the read tools beyond sleep and steps. All data is synthetic."""
 
 from datetime import date, datetime, timedelta
+from itertools import permutations
 from typing import Any
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -414,6 +415,89 @@ async def test_goals_reuse_the_values_of_the_summary() -> None:
     await service.daily_summary(today)
     assert GOALS in store.reads
     assert len(store.reads) == len(set(store.reads))  # nothing is read twice
+
+
+def listed(day: date, **goals: object) -> dict[str, object]:
+    """One row of the `goals` list, as the Health export gives it."""
+    return {"date": day.isoformat(), **{f"goal_{key}": goal for key, goal in goals.items()}}
+
+
+async def energy_goals(service: HealthService, first: date, days: int) -> list[float | None]:
+    """The energy goal of each day from `first`, None where the day shows none."""
+    found = []
+    for i in range(days):
+        goals = (await service.daily_summary(first + timedelta(days=i))).get("goals", {})
+        found.append(goals.get("active_energy", {}).get("goal"))
+    return found
+
+
+@pytest.mark.parametrize("before", [None, 450.0])
+async def test_imported_goals_rule_only_on_their_days(
+    service: HealthService, before: float | None
+) -> None:
+    await send_goals(service, date(2026, 6, 1), active_energy=before)
+    await send_goals(service, date(2026, 7, 20), active_energy=550)
+    rows = [
+        listed(date(2026, 7, 5), active_energy="500"),
+        listed(date(2026, 7, 6), exercise_min=30),  # no energy goal: the last one still holds
+        listed(date(2026, 7, 7), active_energy=600),
+    ]
+    await upload(service, goals=rows)
+    assert await energy_goals(service, date(2026, 7, 4), 5) == [before, 500, 500, 600, before]
+    assert await energy_goals(service, date(2026, 7, 19), 2) == [before, 550]
+
+
+async def test_import_order_and_repeats_make_no_difference() -> None:
+    day = date(2026, 7, 5)
+    lots = [
+        [listed(day, active_energy=500), listed(day + timedelta(days=1))],
+        [listed(day + timedelta(days=2), active_energy=500)],
+        [listed(day + timedelta(days=3), active_energy=600)],
+        [listed(day + timedelta(days=5), active_energy=600)],  # nothing on the day before
+        [listed(day + timedelta(days=i), exercise_min=30) for i in range(4)],
+    ]
+    results = []
+    for order in [[[row for lot in lots for row in lot]], *permutations(lots)]:
+        store = MemoryStore()
+        service = HealthService(store, TZ)
+        await send_goals(service, date(2026, 6, 1), active_energy=450)
+        for lot in order:
+            await upload(service, goals=lot)
+        results.append(await store.get_json(GOALS))
+        assert (await upload(service, goals=order[0]))["objects_written"] == 0
+    assert all(result == results[0] for result in results)
+    assert await energy_goals(service, day, 7) == [500, 500, 500, 600, 450, 600, 450]
+
+
+async def test_old_days_and_weeks_show_the_goals_of_their_time(
+    service: HealthService, store: MemoryStore
+) -> None:
+    first = date(2025, 7, 1)
+    days = [first + timedelta(days=i) for i in range(365)]
+    rows = [listed(d, active_energy=400 if d.year == 2025 else 500) for d in days]
+    await upload(service, *[sample("active_energy", morning(d), 450) for d in days], goals=rows)
+    old = (await service.daily_summary(date(2025, 12, 31)))["goals"]["active_energy"]
+    assert (old["goal"], old["met"]) == (400.0, True)
+    (week,) = await service.weekly_summary(date(2025, 12, 31))  # Monday the 29th to the 4th
+    assert week["goals"] == {"active_energy": {"days": 7, "days_met": 3}}
+    # Only the changes are kept, not a goal per day.
+    assert (await store.get_json(GOALS))["active_energy"] == {
+        "2025-07-01/2025-12-31": 400.0,
+        "2026-01-01/2026-06-30": 500.0,
+    }
+
+
+async def test_a_goal_sent_today_takes_over_from_the_import(service: HealthService) -> None:
+    today = service.today()
+    yesterday = today - timedelta(days=1)
+    rows = [listed(yesterday, active_energy=500), listed(today, active_energy=500)]
+    await upload(service, goals=rows)
+    assert await energy_goals(service, yesterday, 3) == [500, 500, None]
+    # The same goal, now said to hold from today on.
+    await upload(service, goals=rows, goal_active_energy=500)
+    assert await energy_goals(service, yesterday, 3) == [500, 500, 500]
+    await upload(service, goal_active_energy=550)
+    assert await energy_goals(service, yesterday, 3) == [500, 550, 550]
 
 
 async def test_without_goals_there_is_no_goals_field(service: HealthService) -> None:

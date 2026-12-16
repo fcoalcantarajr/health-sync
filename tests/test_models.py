@@ -173,7 +173,7 @@ def test_bad_flags_and_samples_are_rejected(data: dict) -> None:
     ],
 )
 def test_goals_come_as_numbers_text_or_blank(fields: dict, goals: dict[str, float]) -> None:
-    assert IngestPayload.model_validate(fields).goals == goals
+    assert IngestPayload.model_validate(fields).goals_from_today == goals
 
 
 @pytest.mark.parametrize(
@@ -183,3 +183,32 @@ def test_bad_goals_are_rejected_by_name(raw: object) -> None:
     with pytest.raises(ValidationError) as error:
         IngestPayload.model_validate({"goal_exercise_min": raw, "goal_stand_hours": 12})
     assert [x["loc"] for x in error.value.errors()] == [("goal_exercise_min",)]
+
+
+def test_listed_goals_may_repeat_a_date_if_they_agree() -> None:
+    day = {"date": "2026-07-05"}
+    rows = [{**day, "goal_active_energy": "1.200"}, {**day, "goal_active_energy": 1200}]
+    payload = IngestPayload.model_validate({"goals": [*rows, {**day, "goal_stand_hours": 12}]})
+    (energy,) = payload.goals_by_day["active_energy"].values()
+    (stand,) = payload.goals_by_day["stand_hours"].values()
+    assert (energy, stand) == (1200.0, 12.0)
+    with pytest.raises(ValidationError, match="2026-07-05 .* active_energy"):
+        IngestPayload.model_validate({"goals": [*rows, {**day, "goal_active_energy": 500}]})
+
+
+@pytest.mark.parametrize(
+    ("row", "field"),
+    [
+        ({"date": "2026-02-30"}, "date"),
+        ({"date": "05/07/2026"}, "date"),
+        ({"date": 0}, "date"),
+        ({"goal_active_energy": 500}, "date"),
+        ({"date": "2026-07-05", "goal_active_energy": 0}, "goal_active_energy"),
+        ({"date": "2026-07-05", "goal_exercise_min": "-30"}, "goal_exercise_min"),
+        ({"date": "2026-07-05", "goal_stand_hours": "doze"}, "goal_stand_hours"),
+    ],
+)
+def test_bad_listed_goals_are_rejected_by_row_and_name(row: dict, field: str) -> None:
+    with pytest.raises(ValidationError) as error:
+        IngestPayload.model_validate({"goals": [{"date": "2026-07-04"}, row]})
+    assert [x["loc"] for x in error.value.errors()] == [("goals", 1, field)]

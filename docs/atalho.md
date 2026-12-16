@@ -64,6 +64,21 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 - `goal_active_energy` (kcal), `goal_exercise_min` (minutos) e `goal_stand_hours` (horas): as metas diárias de atividade, como número ou texto (`500`, `1.200`, `12`). Ausente ou vazio não muda nada. Zero, negativo ou texto que não é número recusa o envio inteiro com 422.
   - Cada meta vale a partir do dia em que chega. Os dias anteriores ficam com a antiga, ou sem meta; de vários envios no mesmo dia, vale o último.
   - Podem ir em todo envio: o servidor só grava quando a meta muda. O resumo do dia mostra a meta, o valor e se ela foi batida; o da semana, em quantos dias.
+- `goals`: as metas de dias passados, uma linha por dia. O app Atalhos não lê as metas dos anéis, então elas vêm da exportação do app Saúde. Cada meta é opcional e segue a validação dos campos acima:
+
+  ```json
+  {
+    "goals": [
+      {"date": "2026-07-05", "goal_active_energy": 500, "goal_exercise_min": 30, "goal_stand_hours": 12},
+      {"date": "2026-07-06", "goal_exercise_min": 30}
+    ]
+  }
+  ```
+
+  - A lista manda só nos dias dela. Um dia listado sem uma das metas mantém a última conhecida. Uma data que não está na lista fica como estava.
+  - Por isso, a lista não dá meta ao dia seguinte ao último dela. Para a meta continuar valendo, mande junto os campos simples, que valem de hoje em diante.
+  - Pode vir em vários envios, em qualquer ordem, ou repetida: o resultado é o mesmo.
+  - Data inválida, ou a mesma data com metas diferentes, recusa o envio inteiro com 422.
 - `shortcut_version`: a versão do atalho, um texto de até 20 caracteres. `get_health_overview` mostra a última que chegou, em `status`.
 - Com `POST /ingest?reply=text`, o servidor responde só `accepted`, mais fácil de testar no atalho do que um JSON.
 
