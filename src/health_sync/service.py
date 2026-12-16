@@ -154,7 +154,7 @@ def _merges(metric: Metric, samples: list[Sample]) -> bool:
 
 
 def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
-    """The total of something that two devices record at once, using a proposed priority rule.
+    """The total of something that two devices record at once, as the Health app counts it.
 
     In each clock quarter-hour only one source counts: the one with the highest priority
     among those with a sample there. It does not matter whether the samples overlap or which
@@ -239,10 +239,12 @@ class DayStats:
     samples: int = 0
 
 
-def _round(value: float, integer: bool = False) -> float:
-    if integer:
-        return float(round(value))
-    return round(value, 2 if abs(value) < 10 else 1)
+def _round(value: float, integer: bool = False, cut: bool = False) -> float:
+    """`value` with the digits the tools show; `cut` drops the others instead of rounding."""
+    digits = 0 if integer else 2 if abs(value) < 10 else 1
+    if cut:
+        return math.floor(round(value * 10**digits, 6)) / 10**digits
+    return float(round(value, digits))
 
 
 def stood(value: str) -> bool:
@@ -283,7 +285,9 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
         }
         return DayStats(float(len(hours)), samples=len(items))
     if _merges(metric, items):
-        return DayStats(_round(merged_sum(metric, items), metric.integer), samples=len(items))
+        # The Health app shows 55.5 steps as 55 and 0.619 km as 0.61.
+        total = _round(merged_sum(metric, items), metric.integer, cut=True)
+        return DayStats(total, samples=len(items))
     values = [metric.convert(float(x.value), x.unit) for x in items]
     if metric.kind == "sum":
         return DayStats(_round(sum(values), metric.integer), samples=len(values))

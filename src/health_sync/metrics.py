@@ -121,9 +121,23 @@ _MET = {"kcal/hr·kg": 1.0}
 _ALL = (
     Metric("steps", "Steps", "sum", "count", "steps", integer=True, merge_sources=True),
     Metric(
-        "distance", "Walking + Running Distance", "sum", "km", "walking + running distance", _KM
+        "distance",
+        "Walking + Running Distance",
+        "sum",
+        "km",
+        "walking + running distance",
+        _KM,
+        merge_sources=True,
     ),
-    Metric("flights", "Flights Climbed", "sum", "count", "flights of stairs climbed", integer=True),
+    Metric(
+        "flights",
+        "Flights Climbed",
+        "sum",
+        "count",
+        "flights of stairs climbed",
+        integer=True,
+        merge_sources=True,
+    ),
     Metric("active_energy", "Active Energy", "sum", "kcal", "active energy burned", _ENERGY),
     Metric("basal_energy", "Resting Energy", "sum", "kcal", "resting energy burned", _ENERGY),
     Metric("exercise_min", "Exercise Minutes", "sum", "min", "Apple exercise minutes", _MIN),
