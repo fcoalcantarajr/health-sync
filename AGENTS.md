@@ -14,6 +14,7 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
 | `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos e o que guarda o token |
+| `src/health_sync/apple_export.py` | lê a exportação do app Saúde no Mac e envia ao serviço |
 | `docs/atalho.md` | como gerar, importar e automatizar o Atalho |
 | `docs/historico.md` | como trazer o passado, os treinos e as metas pela exportação do app Saúde |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |

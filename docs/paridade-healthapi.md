@@ -36,7 +36,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | Servidor pronto; a origem é a exportação do app Saúde, porque o app Atalhos não lê metas |
 | Coração | `restingHeartRate` → `resting_hr`, `heartRateVariability` → `hrv` | No ar, pelo atalho |
 | Coração | `heartRate` → `heart_rate`, `walkingHeartRate` → `walking_hr`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar, pelo atalho |
-| Coração | `heartbeatSeries` (batimento a batimento) | Falta; a confirmar se o app Atalhos consegue ler |
+| Coração | `heartbeatSeries` (batimento a batimento) | Falta: o app Atalhos não lê; a exportação traz, e o servidor ainda não guarda ([#34](https://github.com/fcoalcantarajr/health-sync/issues/34)) |
 | Noite | sono → `sleep` | No ar, pelo atalho |
 | Noite | `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp` | No ar, pelo atalho |
 | Noite | `breathingDisturbances` → `breathing_disturbances` | Servidor pronto; entra pela exportação |
@@ -51,7 +51,7 @@ O health-sync também recebe `oxygen` (oxigênio no sangue), pelo atalho.
 
 Todos esses tipos também entram pela [exportação do app Saúde](historico.md), com os anos anteriores e com o que o app Atalhos não lê.
 
-"Servidor pronto" não é "conferido": o servidor já entende as unidades e os rótulos que o iPhone manda, mas falta comparar os números com os do app Saúde.
+Nenhuma das duas situações quer dizer "conferido". Passos, distância e lances de escada já foram comparados com o app Saúde (#29); os outros tipos ficam para a [#23](https://github.com/fcoalcantarajr/health-sync/issues/23).
 
 ## O que já foi feito
 
