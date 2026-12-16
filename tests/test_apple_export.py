@@ -352,6 +352,86 @@ def test_the_newest_goals_hold_from_today_on_if_the_file_is_recent(
     assert sent == (newest if still else {})
 
 
+def beats(*times: str) -> str:
+    listed = "".join(f'<InstantaneousBeatsPerMinute bpm="60" time="{x}"/>' for x in times)
+    return f"<HeartRateVariabilityMetadataList>{listed}</HeartRateVariabilityMetadataList>"
+
+
+@pytest.mark.parametrize(
+    ("start", "times"),
+    [
+        ("14 08:00:00", ("08:00:01,20", "08:00:02,21")),
+        ("14 13:00:00", ("1:00:01.20 PM", "1:00:02.21 PM")),  # an iPhone in English
+        ("14 23:59:59", ("00:00:00,20", "00:00:01,21")),  # no date, and midnight in between
+        ("14 23:59:59", ("12:00:00.20 AM", "12:00:01.21 AM")),
+    ],
+)
+async def test_heartbeats_go_with_their_hrv_reading(
+    service: HealthService, start: str, times: tuple[str, ...]
+) -> None:
+    end = "15 00:00:59" if start.endswith("59") else start[:-2] + "59"
+    export = export_of(record("hrv", start, "40", "ms", end, inner=beats(*times)))
+    assert await load(service, export) == 2
+    day = date(2026, 12, 14)
+    (found,) = (await service.heartbeats(day, day))["series"]
+    assert (found["hrv_sdnn_ms"], found["source"]) == (40.0, "Apple Watch de Fulano")
+    assert found["runs"] == [{"first_beat_s": 1.2, "intervals_ms": [1010]}]
+    assert await load(service, export) == 0
+
+
+def test_heartbeats_can_go_alone_and_include_the_day_of_the_export() -> None:
+    elements = [
+        record("hrv", f"{d} 08:00:00", "40", "ms", f"{d} 08:01:00", inner=beats("08:00:01,20"))
+        for d in (18, 20)
+    ]
+    elements.append(record("hrv", "19 08:00:00", "40", "ms"))  # older readings have no list
+    ((what, body),) = bodies(export_of(*elements, types=("heartbeats",)))
+    sent = json.loads(body)["heartbeats"]
+    assert what == "heartbeats: 2 series"
+    assert [x["start"][8:10] for x in sent] == ["18", "20"]
+    assert sent[0]["beats"] == [[1.2, 60.0]]
+
+
+def test_heartbeats_keep_to_the_days_asked_for_and_count_once() -> None:
+    def hrv(day: int, *times: str) -> str:
+        return record("hrv", f"{day} 08:00:00", "40", "ms", f"{day} 08:01:00", inner=beats(*times))
+
+    elements = [hrv(day, "08:00:01,20", "08:00:02,20") for day in (11, 12, 12, 13)]
+    day = date(2026, 12, 12)
+    export = export_of(*elements, types=("heartbeats",), since=day, until=day)
+    (line,) = export.describe()
+    assert line.split() == ["heartbeats", "1", "2026-12-12", "to", "2026-12-12", "2", "beats"]
+    assert [what for what, _ in bodies(export)] == ["heartbeats: 1 series"]
+    older = export_of(record("hrv", "14 08:00:00", "40", "ms"), types=("heartbeats",))
+    assert (list(older.describe()), list(bodies(older))) == ([], [])
+
+
+async def test_heartbeats_split_in_uploads_mirror_the_export(
+    service: HealthService, store: MemoryStore
+) -> None:
+    def export(*days: int) -> Export:
+        listed = beats("08:00:01,20", "08:00:02,20")
+        times = [(f"{d} 08:00:00", f"{d} 08:01:00") for d in days]
+        records = [record("hrv", start, "40", "ms", end, inner=listed) for start, end in times]
+        return export_of(*records, types=("heartbeats",))
+
+    def stored() -> dict[str, str]:
+        return {k: v for k, v in store.objects.items() if not k.startswith("meta/")}
+
+    days = range(11, 19)
+    sizes = [len(body) for _, body in bodies(export(*days), 600)]
+    assert len(sizes) > 2 and max(sizes) < 700
+    await load(service, export(*days), 600)
+    before = stored()
+    assert [k[-7:-5] for k in before] == [str(d) for d in days]
+    assert await load(service, export(*reversed(days)), 600) == 0
+    assert stored() == before
+    # What Health deleted goes away here too, wherever the uploads split.
+    for gone in days[1:-1]:
+        await load(service, export(*(d for d in days if d != gone)), 600)
+        assert before.keys() - stored().keys() == {f"heartbeats/2026-12-{gone}.json"}
+
+
 def test_workouts_and_goals_keep_to_the_days_and_types_asked_for() -> None:
     elements = [
         *[workout("Running", f"{d} 06:00:00", f"{d} 07:00:00") for d in (11, 12, 13)],
@@ -452,7 +532,6 @@ async def test_old_daily_totals_give_way_to_the_samples(service: HealthService, 
 @pytest.fixture
 def archive(tmp_path: Path) -> Path:
     path = tmp_path / "exportar.zip"
-    beats = '<InstantaneousBeatsPerMinute bpm="60" time="08:00:00,10"/>' * 3
     content = document(
         record("steps", "12 08:00:00", "100", "count"),
         record("steps", "14 08:00:00", "100", "count"),
@@ -462,7 +541,7 @@ def archive(tmp_path: Path) -> Path:
             "14 08:00:00",
             "40",
             "ms",
-            inner=f"<HeartRateVariabilityMetadataList>{beats}</HeartRateVariabilityMetadataList>",
+            inner=beats("08:00:00,10", "08:00:01,10", "08:00:02,10"),
         ),
         workout("Running", "13 06:00:00", "13 07:00:00"),
         *[summary(f"2026-12-{d}", goal, "30", "12") for d, goal in ((12, "400"), (13, "500"))],
@@ -510,9 +589,9 @@ def test_dry_run_shows_what_there_is_and_sends_nothing(
         "steps 2 2026-12-12 to 2026-12-14 count",
         "hrv 1 2026-12-14 to 2026-12-14 ms",
         "weight 1 2026-12-14 to 2026-12-14 arroba (unknown to the server)",
+        "heartbeats 1 2026-12-14 to 2026-12-14 3 beats",
         "workouts 1 2026-12-13 to 2026-12-13 -",
         "goals 2 2026-12-12 to 2026-12-13 1 changes",
-        "beat to beat (not sent): 3 beats in 1 hrv samples",
     ]
     assert requests == []
 

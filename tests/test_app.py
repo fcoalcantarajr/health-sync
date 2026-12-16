@@ -154,6 +154,7 @@ def test_mcp_tools(client: TestClient) -> None:
         "get_trend",
         "get_samples",
         "get_latest",
+        "get_heartbeats",
     }
 
     called = client.post(
