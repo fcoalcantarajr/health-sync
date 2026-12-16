@@ -380,3 +380,99 @@ async def test_heart_rate_of_a_workout_sent_as_columns(service: HealthService) -
 def test_clock_rejects_invalid_fields(duration: str) -> None:
     with pytest.raises(ValidationError, match="invalid clock"):
         one(duration=duration)
+
+
+# ---- a workout sent as it ends, and again by the export ----------------------------
+#
+# Nothing sends a workout as it ends yet. These pin what the server would do today with such a
+# provisional one when the Health export brings the official. A workout is known by the text of
+# its start, its activity and its source. The end is not part of that.
+
+OFFICIAL = row(
+    at(13, 6), "Running", source="Watch", duration="44.5 min", energy="350 kcal", distance="5.2 km"
+)
+DAY = date(2026, 12, 13)
+BEFORE, AFTER = row(at(12, 6), "Yoga", source="Watch"), row(at(14, 6), "Yoga", source="Watch")
+# Where the official one sits in the upload of the export, which is always marked complete.
+PLACES = {
+    "alone": [OFFICIAL],
+    "middle": [BEFORE, OFFICIAL, AFTER],
+    "first": [OFFICIAL, AFTER],
+    "last": [BEFORE, OFFICIAL],
+}
+
+
+def moved(**seconds: int) -> dict[str, str]:
+    """The official start or end, some seconds later."""
+    return {
+        field: (datetime.fromisoformat(OFFICIAL[field]) + timedelta(seconds=by)).isoformat()
+        for field, by in seconds.items()
+    }
+
+
+@pytest.mark.parametrize(
+    ("change", "left"),
+    [
+        ({}, {"alone": 1, "middle": 1, "first": 1, "last": 1}),
+        (moved(end=1), {"alone": 1, "middle": 1, "first": 1, "last": 1}),
+        (moved(end=-60), {"alone": 1, "middle": 1, "first": 1, "last": 1}),
+        ({"activity": "Corrida"}, {"alone": 2, "middle": 1, "first": 2, "last": 2}),
+        ({"source": ""}, {"alone": 2, "middle": 1, "first": 2, "last": 2}),
+        ({"start": "2026-12-13T09:00:00+00:00"}, {"alone": 2, "middle": 1, "first": 2, "last": 2}),
+        (moved(start=1), {"alone": 2, "middle": 1, "first": 1, "last": 2}),
+        (moved(start=-1), {"alone": 2, "middle": 1, "first": 2, "last": 1}),
+    ],
+    ids=[
+        "same times",
+        "ends 1 s later",
+        "ends 60 s sooner",
+        "activity in Portuguese",
+        "no source",
+        "same start, in UTC",
+        "starts 1 s later",
+        "starts 1 s sooner",
+    ],
+)
+async def test_how_many_stay_when_the_export_brings_a_provisional_workout(
+    change: dict[str, str], left: dict[str, int]
+) -> None:
+    found = {}
+    for place, sent in PLACES.items():
+        service = HealthService(MemoryStore(), TZ)
+        await upload(service, {**OFFICIAL, "energy": "340 kcal", "distance": "", **change})
+        for _ in range(2):  # importing the same file again changes nothing
+            await upload(service, *sent, workout_complete="true")
+        kept = await service.workouts(DAY, DAY)
+        found[place] = len(kept)
+        official = [w for w in kept if w["energy_kcal"] == 350.0]
+        assert [(w["activity"], w["distance_km"]) for w in official] == [("Running", 5.2)]
+    assert found == left
+
+
+async def test_a_double_lasts_until_the_export_has_a_newer_workout(service: HealthService) -> None:
+    async def count() -> int:
+        (week,) = await service.weekly_summary(date(2026, 12, 20))
+        done: int = week["workouts"]["count"]
+        return done
+
+    latest = row(at(15, 6), "Running", source="Watch")
+    await upload(service, {**latest, "activity": "Corrida"})
+    # Newer than all in the export: it stays, and alone, which is right.
+    await upload(service, row(at(14, 6), "Yoga"), workout_complete="true")
+    assert await count() == 2
+    # The export has it now, as its last one, and an upload never clears its own ends.
+    for _ in range(2):
+        await upload(service, row(at(14, 6), "Yoga"), latest, workout_complete="true")
+        assert await count() == 3
+    newer = row(at(16, 6), "Yoga")
+    await upload(service, row(at(14, 6), "Yoga"), latest, newer, workout_complete="true")
+    assert await count() == 3  # Yoga, Running, Yoga: the double is gone
+
+
+async def test_a_provisional_workout_that_comes_late_replaces_the_official_one(
+    service: HealthService,
+) -> None:
+    await upload(service, OFFICIAL, workout_complete="true")
+    await upload(service, {**OFFICIAL, "energy": "", "distance": ""})
+    (workout,) = await service.workouts(DAY, DAY)
+    assert (workout["energy_kcal"], workout["distance_km"]) == (None, None)
