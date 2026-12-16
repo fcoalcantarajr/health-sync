@@ -81,6 +81,11 @@ class Metric:
     def numeric(self) -> bool:
         return self.kind in ("sum", "mean")
 
+    @property
+    def needs_value(self) -> bool:
+        """Whether the value counts. If only the times do, the iPhone may send no value."""
+        return self.kind not in ("minutes", "count")
+
     def convert(self, value: float, unit: str | None) -> float:
         """`value` in `self.unit`. An unknown unit leaves the value as it came."""
         if self.unit == "°C" and unit in ("degF", "°F"):
@@ -104,9 +109,7 @@ _MIN = {"min": 1.0, "s": 1 / 60, "hr": 60.0, "h": 60.0}
 _KG = {"kg": 1.0, "g": 0.001, "lb": 0.45359237, "st": 6.35029318}
 _BPM = {"count/min": 1.0, "count/s": 60.0}
 _DB = {"dBASPL": 1.0, "dBHL": 1.0, "dB": 1.0}
-# Health keeps 15.2% as 0.152. If the iPhone sends it that way too (open in #13), 100.0 here
-# is the whole change: reads convert, so it also corrects what is already in the bucket.
-_PCT = {"%": 1.0}
+_PCT = {"%": 1.0}  # the iPhone sends 15.2 for 15.2%, though HealthKit itself keeps 0.152
 _MPS = {"m/s": 1.0, "km/hr": 1 / 3.6, "km/h": 1 / 3.6, "mi/hr": 0.44704, "ft/s": 0.3048}
 _KMH = {"km/hr": 1.0, "km/h": 1.0, "m/s": 3.6, "mi/hr": 1.609344}
 _CM = {"cm": 1.0, "m": 100.0, "mm": 0.1, "in": 2.54, "ft": 30.48}

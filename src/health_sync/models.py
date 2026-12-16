@@ -140,11 +140,13 @@ def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     samples). Row i of every column of a type is one sample.
     """
     samples: list[dict[str, object]] = []
-    for kind in METRICS:
+    for kind, metric in METRICS.items():
         cols = {f: _column(data.get(f"{kind}_{f}")) for f in COLUMN_FIELDS}
         rows = len(cols["start"])
         if rows == 0:
             continue
+        if not metric.needs_value and len(cols["value"]) != rows:
+            cols["value"] = [""] * rows
         for field in ("end", "value"):
             if len(cols[field]) != rows:
                 raise ValueError(f"{kind}_{field} has {len(cols[field])} rows, expected {rows}")
