@@ -54,6 +54,31 @@ def test_ingest_auth_and_validation(client: TestClient) -> None:
     }
 
 
+def test_types_without_a_value_do_not_cost_the_group_they_come_in(client: TestClient) -> None:
+    times = {"start": "2026-12-14T08:00:00-03:00", "end": "2026-12-14T08:05:00-03:00"}
+    bare = {**times, "value": "", "unit": "", "source": ""}
+    types = {
+        "mindful_min": bare,
+        "high_hr_events": bare,
+        "daylight_min": {**times, "value": "5", "unit": "min", "source": "Watch"},
+    }
+    group = {f"{kind}_{k}": v for kind, columns in types.items() for k, v in columns.items()}
+    sent = client.post("/ingest?reply=text", json=group, headers=_auth(INGEST))
+    assert (sent.status_code, sent.text) == (200, "accepted")
+    day = client.post(
+        "/mcp",
+        content=rpc(
+            "tools/call", {"name": "get_daily_summary", "arguments": {"date": "2026-12-14"}}
+        ),
+        headers={**MCP_HEADERS, **_auth(MCP)},
+    ).json()["result"]["structuredContent"]
+    assert {kind: x["value"] for kind, x in day["metrics"].items()} == {
+        "mindful_min": 5.0,
+        "high_hr_events": 1.0,
+        "daylight_min": 5.0,
+    }
+
+
 def test_shortcut_skips_a_run_right_after_a_full_sync(client: TestClient) -> None:
     def recent(**params: str) -> tuple[int, str]:
         resp = client.get("/ingest/recent", params=params, headers=_auth(INGEST))

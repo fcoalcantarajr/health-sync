@@ -28,20 +28,21 @@ def test_registry_is_consistent() -> None:
         ("hrv", 40, "unheard-of", 40.0),  # an unknown unit leaves the value as it came
         ("weight", 80, "degF", 80.0),  # so does one that only other types know
         ("steps", 10, None, 10.0),
-        ("body_fat", 15.2, "%", 15.2),  # as sent: `_PCT` is not set for fractions yet
+        ("body_fat", 0.5, "%", 0.5),  # half a percent, not the fraction of 50%
     ],
 )
 def test_convert(key: str, value: float, unit: str | None, expected: float) -> None:
     assert METRICS[key].convert(value, unit) == pytest.approx(expected, abs=0.001)
 
 
-# The unit HealthKit gives each numeric type by default, over every region macOS 27 lists.
+# The unit HealthKit gives each numeric type by default, over every region macOS 27 lists. The
+# first is Brazil's, always the tools' own unit under HealthKit's name.
 HEALTHKIT_UNITS = {
     "steps": "count",
     "distance": "km mi",
     "flights": "count",
-    "active_energy": "kcal Cal kJ",
-    "basal_energy": "kcal Cal kJ",
+    "active_energy": "Cal kcal kJ",
+    "basal_energy": "Cal kcal kJ",
     "exercise_min": "min",
     "stand_min": "min",
     "daylight_min": "min",
@@ -79,6 +80,7 @@ def test_every_numeric_type_knows_its_healthkit_units() -> None:
         metric = METRICS[key]
         for unit in (*units.split(), metric.unit, None, ""):
             assert metric.knows(unit), (key, unit)
+        assert metric.convert(1.5, units.split()[0]) == 1.5, key
         assert not metric.knows("unheard-of"), key
 
 

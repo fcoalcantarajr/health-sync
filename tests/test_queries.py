@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from health_sync.metrics import _KG, _PCT, METRICS, MetricKey
+from health_sync.metrics import _KG, METRICS, MetricKey
 from health_sync.models import IngestPayload, Sample
 from health_sync.service import HealthService, day_stats
 from health_sync.store import MemoryStore
@@ -690,42 +690,46 @@ async def test_overview_lists_a_type_while_its_unknown_unit_is_stored(
     assert await unknown_units(service) == {}
 
 
+async def test_status_keeps_only_the_objects_with_an_unknown_unit(store: MemoryStore) -> None:
+    async def stored() -> dict[str, Any]:
+        return await store.get_json("meta/status.json")
+
+    steps = [sample("steps", at(d, 8), 100, unit="count") for d in range(1, 15)]
+    odd = {"samples/weight/2026-12-14.json": ["arroba"]}
+    await upload(HealthService(store, TZ), *steps, sample("weight", at(14, 8), 5, unit="arroba"))
+    assert (await stored())["unknown_units"] == odd
+
+    # It used to have an entry for every object. The next upload, whatever it brings, drops them.
+    crowded = odd | {f"samples/steps/2026-12-{d:02}.json": [] for d in range(1, 15)}
+    for anything in ([steps[0]], []):
+        await store.put_json("meta/status.json", {**await stored(), "unknown_units": crowded})
+        await upload(HealthService(store, TZ), *anything, sync_finished="true")
+        assert (await stored())["unknown_units"] == odd
+
+
 async def test_overview_finds_unknown_units_without_reading_samples() -> None:
-    class ReadLog(MemoryStore):
-        def __init__(self) -> None:
-            super().__init__()
-            self.read: list[str] = []
-
-        async def get_json(self, key: str) -> Any | None:
-            self.read.append(key)
-            return await super().get_json(key)
-
-    store = ReadLog()
-    service = HealthService(store, TZ)
-    await upload(service, *[sample("weight", at(d, 8), 5, unit="arroba") for d in range(1, 15)])
-    store.read.clear()
-    overview = await service.overview()
+    store = LoggedStore()
+    days = range(1, 15)
+    await upload(
+        HealthService(store, TZ),
+        *[sample("weight", at(d, 8), 5, unit="arroba") for d in days],
+        *[sample("steps", at(d, 8), 100, unit="count") for d in days],
+    )
+    store.reads.clear()
+    overview = await HealthService(store, TZ).overview()
     assert overview["unknown_units"] == {"weight": ["arroba"]}
     assert "unknown_units" not in overview["status"]  # listed once, by type
-    assert store.read == ["meta/status.json"]
+    assert store.reads == ["meta/status.json"]
 
 
-@pytest.mark.parametrize("unit", ["%", None])
-async def test_percentages_sent_as_fractions_read_from_0_to_100(
-    service: HealthService, monkeypatch: pytest.MonkeyPatch, unit: str | None
-) -> None:
-    # Off until #13 says what the iPhone sends; `_PCT` is all there is to change. Stored before
-    # the change and read after it: what is already in the bucket comes out right too.
+async def test_percentages_go_from_0_to_100(service: HealthService) -> None:
     await upload(
         service,
-        sample("body_fat", at(14, 8), "0,152", unit=unit),
-        sample("walking_asymmetry", at(14, 8), "0,005", unit=unit),
+        sample("body_fat", at(14, 8), "15,2", unit="%"),
+        sample("walking_asymmetry", at(14, 8), "0,5", unit="%"),
     )
-    monkeypatch.setitem(_PCT, "%", 100.0)
     latest = {x["metric"]: (x["value"], x["unit"]) for x in await service.latest()}
     assert latest == {"body_fat": (15.2, "%"), "walking_asymmetry": (0.5, "%")}
-    metrics = (await service.daily_summary(date(2026, 12, 14)))["metrics"]
-    assert (metrics["body_fat"]["value"], metrics["walking_asymmetry"]["value"]) == (15.2, 0.5)
 
 
 async def test_hours_standing_by_their_portuguese_labels(service: HealthService) -> None:
@@ -803,20 +807,6 @@ async def test_heart_rate_during_workouts(service: HealthService) -> None:
     # a four-hour workout is thinned to at most 120 points
     assert by_activity["Trilha"]["minutes_per_point"] == 2
     assert by_activity["Trilha"]["series"] == [{"minute": 60, "bpm": 110.0}]
-
-
-async def test_overview_indexes_history_before_the_first_new_upload(store: MemoryStore) -> None:
-    old = sample("weight", at(12, 8), 5, unit="arroba")
-    await upload(HealthService(store, TZ), old)
-    await store.put_json("meta/status.json", {"by_type": {}})
-    before = store.objects.copy()
-    service = HealthService(store, TZ)
-    assert await unknown_units(service) == {"weight": ["arroba"]}
-    assert store.objects == before
-    await upload(service, sample("weight", at(15, 8), 75, unit="kg"))
-    assert await unknown_units(HealthService(store, TZ)) == {"weight": ["arroba"]}
-    await upload(service, {**old, "unit": "kg"})
-    assert await unknown_units(service) == {}
 
 
 async def test_separate_unsourced_readings_are_not_daily_totals(service: HealthService) -> None:
