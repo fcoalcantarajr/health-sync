@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import hmac
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
@@ -94,6 +97,21 @@ async def read_limited(request: Request, limit: int) -> bytes:
     return b"".join(chunks)
 
 
+@contextmanager
+def explained() -> Iterator[None]:
+    """Let whoever calls a tool read what was wrong with the request, such as a limit.
+
+    The MCP library keeps the text of any other exception to itself and answers only "Error
+    executing tool". A ValidationError is no fault of the request: it is about stored data.
+    """
+    try:
+        yield
+    except ValidationError:
+        raise
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
 def build_app(settings: Settings, store: Store) -> ASGIApp:
     service = HealthService(store, ZoneInfo(settings.timezone))
     server = MCPServer(
@@ -116,6 +134,7 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
 
         `unknown_units` lists the metrics with readings in a unit this service cannot convert.
         Those readings are left out of the daily numbers; get_samples shows them as they came.
+        `heartbeats` is the coverage of get_heartbeats, null without any.
         """
         return await service.overview()
 
@@ -243,16 +262,19 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         A run is a stretch with no beat lost by the recording: `first_beat_s` is the time of
         its first beat, in seconds after the series' start, and `intervals_ms` are the
         intervals from there on. Never take an interval from one run to the next.
-        `hrv_sdnn_ms` is the HRV that Apple computed from the same beats.
+        `hrv_sdnn_ms` is the HRV that Apple computed from the same beats, null if that reading
+        is not on the server. If `truncated`, there are `total` series and only the oldest
+        `limit` came: ask for fewer days to see the others.
 
         Args:
             start_date: First day, YYYY-MM-DD.
             end_date: Last day, YYYY-MM-DD. Defaults to today. Max range 7 days.
             limit: Most series to return, oldest first (1-100). Defaults to 50.
         """
-        return await service.heartbeats(
-            service.parse_date(start_date), service.parse_date(end_date), limit
-        )
+        with explained():
+            return await service.heartbeats(
+                service.parse_date(start_date), service.parse_date(end_date), limit
+            )
 
     @server.custom_route("/health", methods=["GET"])
     async def health(_: Request) -> Response:

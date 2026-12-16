@@ -1042,6 +1042,7 @@ class HealthService:
         hrv = {(x.start, x.end): round(float(x.value), 1) for day in readings for x in day}
         return {
             "total": len(found),
+            "limit": limit,
             "truncated": len(found) > limit,
             "series": [
                 {
