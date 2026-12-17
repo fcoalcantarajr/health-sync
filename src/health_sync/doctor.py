@@ -511,7 +511,11 @@ def read_export(path: Path, timezone: str, window: int) -> Reference:
             kinds[kind] = Covered(first, last, days)
         return kinds
 
-    return Reference("exportação, pela mesma regra do servidor", timezone, asyncio.run(load()))
+    try:
+        kinds = asyncio.run(load())
+    except ValueError:  # pydantic's too: the fault is in the file, not in the server's answer
+        raise BadFile("a exportação tem dados que este código não aceita") from None
+    return Reference("exportação, pela mesma regra do servidor", timezone, kinds)
 
 
 def _key(kind: str) -> MetricKey:

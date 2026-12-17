@@ -375,6 +375,15 @@ def test_an_export_proves_the_days_before_it(tmp_path) -> None:
     assert bad["Paridade"].state == "inconclusivo"
 
 
+def test_an_export_this_code_refuses_is_not_blamed_on_the_server(tmp_path, monkeypatch) -> None:
+    path = export_file(tmp_path / "export.zip")
+    monkeypatch.setattr(doctor, "bodies", lambda export: [("steps", '{"samples": "1234"}')])
+    found = by_item(examine(answering(overview({})), now=NOW, export=path))["Paridade"]
+    assert found.state == "inconclusivo"
+    assert "a exportação" in found.evidence
+    assert "1234" not in found.evidence
+
+
 # ---- the command, against the real server -------------------------------------------
 
 
