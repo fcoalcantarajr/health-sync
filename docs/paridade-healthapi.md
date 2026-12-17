@@ -8,7 +8,7 @@ O health-sync existe para substituir o HealthAPI, um app que lê o Apple Health 
 - **No ar pela exportação do app Saúde:** o app Atalhos não lê, então não chega sozinho. Alguém [exporta no iPhone e importa no Mac](historico.md), e o servidor guarda e mostra.
 - **Falta:** ainda não dá para receber ou mostrar.
 
-A situação fala do que o software faz, não de quais dados uma pessoa tem. Também não quer dizer "conferido": passos, distância e lances de escada já foram comparados com o app Saúde ([#29](https://github.com/fcoalcantarajr/health-sync/pull/29)), e os outros tipos ficam para a [#23](https://github.com/fcoalcantarajr/health-sync/issues/23).
+A situação fala do que o software faz, não de quais dados uma pessoa tem. Também não quer dizer "conferido": passos, distância, lances de escada, energia, exercício e minutos em pé já foram comparados com o app Saúde ([#29](https://github.com/fcoalcantarajr/health-sync/pull/29) e [#37](https://github.com/fcoalcantarajr/health-sync/pull/37)), e a conferência de todos os tipos é a [#23](https://github.com/fcoalcantarajr/health-sync/issues/23).
 
 ### O que a exportação manual implica
 
@@ -57,7 +57,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 
 Se as duas últimas linhas entram no escopo ou ficam como limite, quem decide é o dono, na #23.
 
-A exportação também traz os anos anteriores dos tipos que chegam pelo atalho.
+A exportação também traz os anos anteriores dos tipos que chegam pelo atalho, mas o servidor só mostra o que foi importado. Antes de comparar anos, veja em `get_health_overview` desde quando há dado de cada tipo.
 
 ## O que já foi feito
 
@@ -81,5 +81,7 @@ A exportação também traz os anos anteriores dos tipos que chegam pelo atalho.
 | [#32](https://github.com/fcoalcantarajr/health-sync/pull/32) | Atalho versão 9: os 33 tipos pelos nomes que o app Atalhos usa, cada um com a sua janela, e o token num atalho à parte |
 | [#33](https://github.com/fcoalcantarajr/health-sync/pull/33) | Importador da exportação do app Saúde: o passado, os treinos, as metas e os cinco tipos que o app Atalhos não lê |
 | [#35](https://github.com/fcoalcantarajr/health-sync/pull/35) | Batimento a batimento de cada leitura de VFC, pela exportação, lido por `get_heartbeats` |
+| [#36](https://github.com/fcoalcantarajr/health-sync/pull/36) | FC média, mínima e máxima de cada treino como o app Saúde as guarda |
+| [#37](https://github.com/fcoalcantarajr/health-sync/pull/37) | Energia, exercício, minutos em pé e luz do dia contados uma vez só quando dois aparelhos registram juntos |
 
 Fora do repositório, no iPhone e no claude.ai: o atalho versão 9 está instalado e já completou uma sincronização, uma automação o chama ao abrir um app de uso diário, e o conector do claude.ai lê os dados.
