@@ -1,12 +1,12 @@
 # Paridade com o HealthAPI
 
-O health-sync existe para substituir o HealthAPI, um app que lê o Apple Health e o expõe ao Claude por MCP. Esta página mostra o que já está coberto e o que falta. O trabalho que falta está nas issues com o rótulo [`paridade`](https://github.com/fcoalcantarajr/health-sync/issues?q=label%3Aparidade).
+O health-sync existe para substituir o HealthAPI, um app que lê o Apple Health e o expõe ao Claude por MCP. Esta página mostra o que já está coberto e os limites que o dono aceitou. O trabalho está nas issues com o rótulo [`paridade`](https://github.com/fcoalcantarajr/health-sync/issues?q=label%3Aparidade).
 
 ## Situação
 
 - **No ar pelo atalho:** chega sozinho. A [automação](atalho.md#4-automação) roda o atalho, e o servidor guarda e mostra. São os 33 tipos que o app Atalhos lê.
 - **No ar pela exportação do app Saúde:** o app Atalhos não lê, então não chega sozinho. Alguém [exporta no iPhone e importa no Mac](historico.md), e o servidor guarda e mostra.
-- **Falta:** ainda não dá para receber ou mostrar.
+- **Limite aceito:** não dá para receber nem mostrar, e o dono aceitou ficar sem.
 
 A situação fala do que o software faz, não de quais dados uma pessoa tem. Também não quer dizer "conferido": passos, distância, lances de escada, energia, exercício e minutos em pé já foram comparados com o app Saúde ([#29](https://github.com/fcoalcantarajr/health-sync/pull/29) e [#37](https://github.com/fcoalcantarajr/health-sync/pull/37)), e a conferência de todos os tipos é a [#23](https://github.com/fcoalcantarajr/health-sync/issues/23).
 
@@ -14,7 +14,7 @@ A situação fala do que o software faz, não de quais dados uma pessoa tem. Tam
 
 Esses dados param na última exportação e só voltam a ficar em dia quando alguém exporta e importa de novo. Até lá, um treino feito ontem não aparece, e a resposta não avisa que ele falta. As amostras vão até a véspera da exportação; treinos, metas e batimento a batimento, até o dia dela. Uma meta mudada no iPhone também só muda aqui na importação seguinte.
 
-Para saber até que dia há dado de cada tipo, de treinos e de batimento a batimento, veja a cobertura em `get_health_overview`. Se isso basta para dispensar o HealthAPI, quem decide é o dono, na #23.
+Para saber até que dia há dado de cada tipo, de treinos e de batimento a batimento, veja a cobertura em `get_health_overview`. O dono aceitou essa atualização manual como limite.
 
 ### Ferramentas
 
@@ -52,12 +52,10 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Mobilidade | `appleWalkingSteadiness` → `walking_steadiness`, `walkingAsymmetryPercentage` → `walking_asymmetry`, `walkingDoubleSupportPercentage` → `double_support`, `walkingSpeed` → `walking_speed`, `walkingStepLength` → `step_length`, `sixMinuteWalkTestDistance` → `six_minute_walk`, `stairAscentSpeed` → `stair_up_speed`, `stairDescentSpeed` → `stair_down_speed` | No ar pelo atalho |
 | Mobilidade | `physicalEffort` → `physical_effort` | No ar pela exportação do app Saúde |
 | Treinos | treinos → `workouts` | No ar pela exportação do app Saúde |
-| Treinos | rota, altitude, ritmo, potência, cadência, clima e queda da FC depois do fim | Falta; nenhuma issue cobre |
-| Outros | alimentação e água, pressão arterial, sintomas, estado de espírito, medicamentos, ciclo menstrual, eletrocardiograma e os demais tipos do Saúde que o HealthAPI aceita e não estão acima | Falta; nenhuma issue cobre |
+| Treinos | rota, altitude, ritmo, potência, cadência, clima e queda da FC depois do fim | Limite aceito |
+| Outros | alimentação e água, pressão arterial, sintomas, estado de espírito, medicamentos, ciclo menstrual, eletrocardiograma e os demais tipos do Saúde que o HealthAPI aceita e não estão acima | Limite aceito |
 
-Se as duas últimas linhas entram no escopo ou ficam como limite, quem decide é o dono, na #23.
-
-A exportação também traz os anos anteriores dos tipos que chegam pelo atalho, mas o servidor só mostra o que foi importado. Antes de comparar anos, veja em `get_health_overview` desde quando há dado de cada tipo.
+A exportação também traz os anos anteriores dos tipos que chegam pelo atalho, mas o servidor só mostra o que foi importado. O dono aceitou como limite não carregar todos os anos; eles podem ser importados depois. Antes de comparar anos, veja em `get_health_overview` desde quando há dado de cada tipo.
 
 ## O que já foi feito
 
@@ -84,5 +82,7 @@ A exportação também traz os anos anteriores dos tipos que chegam pelo atalho,
 | [#36](https://github.com/fcoalcantarajr/health-sync/pull/36) | FC média, mínima e máxima de cada treino como o app Saúde as guarda |
 | [#37](https://github.com/fcoalcantarajr/health-sync/pull/37) | Energia, exercício, minutos em pé e luz do dia contados uma vez só quando dois aparelhos registram juntos |
 | [#39](https://github.com/fcoalcantarajr/health-sync/pull/39) | `health-sync doctor`: diz no Mac, só lendo, se a sincronização está em dia e o que falta provar |
+| [#38](https://github.com/fcoalcantarajr/health-sync/pull/38) | Atalho versão 10: a execução automática que ficou pela metade é retomada, e só os grupos que faltam são enviados |
+| [#41](https://github.com/fcoalcantarajr/health-sync/pull/41) | FC média do dia com o peso que o HealthKit dá a cada leitura, e som que passa da meia-noite contado nos dois dias |
 
-Fora do repositório, no iPhone e no claude.ai: o atalho versão 9 está instalado e já completou uma sincronização, uma automação o chama ao abrir um app de uso diário, e o conector do claude.ai lê os dados.
+Fora do repositório, no iPhone e no claude.ai: o atalho versão 10 está instalado e já completou a sincronização sozinho, uma automação o chama ao abrir um app de uso diário, e o conector do claude.ai lê os dados.

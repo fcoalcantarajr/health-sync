@@ -253,7 +253,16 @@ async def test_overview_shows_the_shortcut_that_last_told_its_version(
         # any number an upload may carry leaves the day readable
         ("env_audio", [(8, 5000, None, 1)], (5000.0, 5000.0, 5000.0)),
         # the other readings keep the plain average, however long each one lasted
-        ("heart_rate", [(8, 60, None, 1), (9, 100, None, 59)], (80.0, 60.0, 100.0)),
+        ("respiratory_rate", [(8, 12, None, 1), (9, 18, None, 59)], (15.0, 12.0, 18.0)),
+        # heart rate weighs how long a reading lasted and up to 45 s of the gap to each neighbour
+        ("heart_rate", [(8, 60, None, 1), (9, 100, None, 59)], (98.9, 60.0, 100.0)),
+        # readings 6 s apart weigh 25.5 s, 6 s and 25.5 s; the lone one at noon, 45 s
+        (
+            "heart_rate",
+            [(8, 150, None, 0), (8 + 1 / 600, 160, None, 0), (8 + 2 / 600, 170, None, 0)]
+            + [(12, 60, None, 0)],
+            (115.9, 60.0, 170.0),
+        ),
         # a minute at 30 dB among 59 at 10 dB: 14.2 by energy, as HealthKit does, and not 20
         ("sound_reduction", [(8, 10, None, 59), (9, 30, None, 1)], (14.2, 10.0, 30.0)),
         ("high_hr_events", [(8, "", None, 1), (9, "", None, 1)], (2.0, None, None)),
@@ -531,6 +540,24 @@ async def test_trend_of_daily_lows_and_highs(service: HealthService) -> None:
 
 
 @pytest.mark.parametrize("kind", ["env_audio", "sound_reduction", "headphone_audio"])
+async def test_sound_across_midnight_counts_in_both_days(service: HealthService, kind: str) -> None:
+    await upload(
+        service,
+        sample(kind, at(13, 23), 60, 59),
+        sample(kind, at(13, 23, 59), 80, 60),  # 1 min before midnight and 59 after it
+        sample(kind, at(14, 10), 60, 59),
+    )
+    trend = await service.trend(kind, date(2026, 12, 15), 5)
+    assert [(x["date"], x["value"]) for x in trend["series"]] == [
+        ("2026-12-13", 64.2),
+        ("2026-12-14", 77.0),
+    ]
+    # the tail alone makes a day, at its own level
+    await upload(service, sample(kind, at(14, 23), 70, 120))
+    assert (await service.trend(kind, date(2026, 12, 15), 1))["series"][0]["value"] == 70.0
+
+
+@pytest.mark.parametrize("kind", ["env_audio", "sound_reduction", "headphone_audio"])
 async def test_trend_and_latest_of_sound(service: HealthService, kind: str) -> None:
     await upload(
         service,
@@ -803,7 +830,7 @@ async def test_heart_rate_during_workouts(service: HealthService) -> None:
     by_activity = {w["activity"]: w["heart_rate"] for w in out}
     assert by_activity["Caminhada"] is None
     run_hr = by_activity["Corrida"]
-    assert (run_hr["average"], run_hr["min"], run_hr["max"]) == (126.7, 100.0, 160.0)
+    assert (run_hr["average"], run_hr["min"], run_hr["max"]) == (130.6, 100.0, 160.0)
     assert run_hr["series"] == [{"minute": 1, "bpm": 110.0}, {"minute": 20, "bpm": 160.0}]
     # a four-hour workout is thinned to at most 120 points
     assert by_activity["Trilha"]["minutes_per_point"] == 2
