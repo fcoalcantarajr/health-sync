@@ -41,6 +41,7 @@ O que o atalho faz:
   - Se houve uma sincronização completa há menos de 60 minutos, para ali e não envia nada.
   - Se a última ficou pela metade, porque a conexão caiu ou um envio foi recusado, envia só os grupos que não chegaram inteiros nos últimos 60 minutos.
   - Um grupo aproveitado pode ter até 60 minutos quando a sincronização se completa. O que o iPhone gravou nele nesse meio-tempo vem na próxima execução automática depois de uma hora, ou numa execução manual.
+  - Vale quando o servidor recebeu cada tipo, não quem mandou: uma carga pelo importador do histórico também conta, e o grupo pode ser pulado por até uma hora.
 - Uma execução manual envia sempre tudo.
 - No fim, informa a própria versão (`VERSION`, no gerador), que aparece em `get_health_overview`. O atalho importado não se atualiza sozinho: toda mudança no gerador pede uma versão nova e outra importação.
 
