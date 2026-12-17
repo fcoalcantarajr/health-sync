@@ -36,6 +36,8 @@ SHORTCUTS_NAMES = {
     "breathing_disturbances": None,
     "sound_reduction": None,
     "noise_events": None,
+    "hypertension_events": None,
+    "ecg": None,
     "physical_effort": None,
 }
 

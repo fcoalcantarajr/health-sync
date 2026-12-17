@@ -43,6 +43,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Atividade | `timeInDaylight` → `daylight_min` | No ar pela exportação do app Saúde |
 | Metas | `activeEnergyBurnedGoal` → `goal_active_energy`, `appleExerciseTimeGoal` → `goal_exercise_min`, `appleStandHoursGoal` → `goal_stand_hours` | No ar pela exportação do app Saúde |
 | Coração | `heartRate` → `heart_rate`, `restingHeartRate` → `resting_hr`, `walkingHeartRate` → `walking_hr`, `heartRateVariability` → `hrv`, `oxygenSaturation` → `oxygen`, `vo2Max` → `vo2max`, `highHeartRateEvent` → `high_hr_events` | No ar pelo atalho |
+| Coração | `hypertensionEvent` → `hypertension_events`; eletrocardiograma → `ecg`, só com a data e o resultado | No ar pela exportação do app Saúde |
 | Coração | `heartbeatSeries` (batimento a batimento) → `heartbeats`, lido por `get_heartbeats` | No ar pela exportação do app Saúde |
 | Noite | sono → `sleep`, `respiratoryRate` → `respiratory_rate`, `wristTemperature` → `wrist_temp` | No ar pelo atalho |
 | Noite | `breathingDisturbances` → `breathing_disturbances` | No ar pela exportação do app Saúde |
@@ -53,7 +54,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Mobilidade | `physicalEffort` → `physical_effort` | No ar pela exportação do app Saúde |
 | Treinos | treinos → `workouts` | No ar pela exportação do app Saúde |
 | Treinos | rota, altitude, ritmo, potência, cadência, clima e queda da FC depois do fim | Limite aceito |
-| Outros | alimentação e água, pressão arterial, sintomas, estado de espírito, medicamentos, ciclo menstrual, eletrocardiograma e os demais tipos do Saúde que o HealthAPI aceita e não estão acima | Limite aceito |
+| Outros | alimentação e água, pressão arterial, sintomas, estado de espírito, medicamentos, ciclo menstrual, o traçado do eletrocardiograma e os demais tipos do Saúde que o HealthAPI aceita e não estão acima | Limite aceito |
 
 A exportação também traz os anos anteriores dos tipos que chegam pelo atalho, mas o servidor só mostra o que foi importado. O dono aceitou como limite não carregar todos os anos; eles podem ser importados depois. Antes de comparar anos, veja em `get_health_overview` desde quando há dado de cada tipo.
 
@@ -84,5 +85,6 @@ A exportação também traz os anos anteriores dos tipos que chegam pelo atalho,
 | [#39](https://github.com/fcoalcantarajr/health-sync/pull/39) | `health-sync doctor`: diz no Mac, só lendo, se a sincronização está em dia e o que falta provar |
 | [#38](https://github.com/fcoalcantarajr/health-sync/pull/38) | Atalho versão 10: a execução automática que ficou pela metade é retomada, e só os grupos que faltam são enviados |
 | [#41](https://github.com/fcoalcantarajr/health-sync/pull/41) | FC média do dia com o peso que o HealthKit dá a cada leitura, e som que passa da meia-noite contado nos dois dias |
+| [#42](https://github.com/fcoalcantarajr/health-sync/pull/42) | Alertas de hipertensão e eletrocardiogramas, com data e resultado, pela exportação |
 
 Fora do repositório, no iPhone e no claude.ai: o atalho versão 10 está instalado e já completou a sincronização sozinho, uma automação o chama ao abrir um app de uso diário, e o conector do claude.ai lê os dados.

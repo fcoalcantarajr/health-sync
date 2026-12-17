@@ -124,7 +124,7 @@ TWO_ROWS = {
 }
 
 
-@pytest.mark.parametrize("kind", ["mindful_min", "high_hr_events", "noise_events"])
+@pytest.mark.parametrize("kind", ["mindful_min", "high_hr_events", "noise_events", "ecg"])
 @pytest.mark.parametrize("value", [None, "", "\n", "1", "1\n2\n3"])
 def test_types_that_only_count_time_need_no_value(kind: str, value: str | None) -> None:
     # The iPhone may send these with a start and an end, and nothing else.

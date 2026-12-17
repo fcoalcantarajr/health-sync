@@ -2,7 +2,7 @@
 
 O atalho lê no iPhone as amostras mais novas do app Saúde e manda para o serviço. Um comando deste repositório monta os arquivos. No iPhone, você importa, responde às permissões uma vez e liga a automação.
 
-- O passado, os treinos, as metas, o batimento a batimento e cinco tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
+- O passado, os treinos, as metas, o batimento a batimento e sete tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
 - Sem um Mac, dá para [montar à mão](#alternativa-montar-à-mão) um atalho menor.
 
 ## 1. Gerar no Mac
@@ -94,7 +94,7 @@ Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<ti
 
 - Tipos: qualquer chave de [`metrics.py`](../src/health_sync/metrics.py). O atalho gerado envia os 33 que o app Atalhos lê.
 - `start`, `end` e `value` precisam ter o mesmo número de linhas. `unit` e `source` podem vir vazios.
-- Em `mindful_min`, `noise_events` e `high_hr_events` só o horário conta, e o iPhone pode não mandar valor. Ali o servidor ignora a coluna `value` que faltar ou que não tiver uma linha por amostra.
+- Em `mindful_min`, `noise_events`, `high_hr_events` e `hypertension_events` só o horário conta, e o iPhone pode não mandar valor. Ali o servidor ignora a coluna `value` que faltar ou que não tiver uma linha por amostra.
 - Datas **sempre com fuso** (formato `yyyy-MM-dd'T'HH:mm:ssXXXXX`). Sem fuso, o servidor responde 422.
 - Números podem vir no formato brasileiro (`72,5`, `8.432`); o servidor converte.
 - No sono, `value` é o nome do estágio como o iPhone mostra (`Na Cama`, `Essencial`, `Profundo`, `REM`, `Sem Dormir`…, em português ou inglês).
@@ -223,6 +223,8 @@ Os exemplos são fictícios. A unidade é a da consulta. O iPhone usa o nome que
 | `headphone_audio` | Headphone Audio Exposure | Níveis dos Fones de Ouvido | 70 | dBA |
 | `noise_events` | não existe | Notificações de Ruído | um evento | count |
 | `high_hr_events` | High Heart Rate | Notificações de Frequência Cardíaca Alta | um evento | count |
+| `hypertension_events` | não existe | Notificações de Hipertensão | um evento | count |
+| `ecg` | não existe | Eletrocardiogramas (ECG) | Ritmo Sinusal | count |
 | `walking_steadiness` | Walking Steadiness | Estabilidade ao Caminhar | 92 | % |
 | `walking_asymmetry` | Walking Asymmetry | Assimetria ao Caminhar | 3,5 | % |
 | `double_support` | Double Support Time | Tempo de Apoio Duplo | 25 | % |

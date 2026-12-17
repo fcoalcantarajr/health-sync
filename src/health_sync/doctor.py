@@ -82,6 +82,8 @@ EXACT = {
     "stand_hours": 0.0,
     "noise_events": 0.0,
     "high_hr_events": 0.0,
+    "hypertension_events": 0.0,
+    "ecg": 0.0,
     "sleep": 5 / 60,  # the trend of sleep is in hours
     "weight": 0.05,
     "vo2max": 0.05,
@@ -496,6 +498,7 @@ def read_export(path: Path, timezone: str, window: int) -> Reference:
             export = Export(zone, since=first - timedelta(days=2), until=last, types=IDENTIFIERS)
             with open_xml(archive) as xml:
                 export.read(xml)
+            export.read_ecgs(archive)
     except (OSError, ValueError, StopIteration, zipfile.BadZipFile, ElementTree.ParseError):
         raise BadFile("não deu para ler a exportação") from None
 

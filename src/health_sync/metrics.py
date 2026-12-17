@@ -52,6 +52,8 @@ MetricKey = Literal[
     "headphone_audio",
     "noise_events",
     "high_hr_events",
+    "hypertension_events",
+    "ecg",
     "walking_steadiness",
     "walking_asymmetry",
     "double_support",
@@ -234,6 +236,9 @@ _ALL = (
         "count",
         "high heart rate alerts",
     ),
+    Metric("hypertension_events", None, "count", "count", "possible hypertension alerts"),
+    # The value of each is the result, in the words of the iPhone.
+    Metric("ecg", None, "count", "count", "ECG recordings (get_samples has each result)"),
     Metric("walking_steadiness", "Walking Steadiness", "mean", "%", "walking steadiness", _PCT),
     Metric("walking_asymmetry", "Walking Asymmetry", "mean", "%", "walking asymmetry", _PCT),
     Metric("double_support", "Double Support Time", "mean", "%", "double support time", _PCT),
