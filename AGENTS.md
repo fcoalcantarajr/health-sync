@@ -13,8 +13,10 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | `src/health_sync/models.py` | payload, números em formato pt-BR, ingest em colunas |
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
-| `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos e o que guarda o token |
-| `docs/atalho.md` | como montar o Atalho no iPhone |
+| `src/health_sync/shortcut.py` | monta e assina o Atalho com os 33 tipos que o app Atalhos lê e o que guarda o token |
+| `src/health_sync/apple_export.py` | lê a exportação do app Saúde no Mac e envia ao serviço |
+| `docs/atalho.md` | como gerar, importar e automatizar o Atalho |
+| `docs/historico.md` | como trazer o passado, os treinos, as metas e o batimento a batimento pela exportação do app Saúde |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
 ## Comandos
@@ -66,7 +68,7 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - **Batimento a batimento (`heartbeats`):** não é um tipo de `metrics.py`. Cada série tem o início, o fim e a origem da leitura de VFC a que pertence, e cada batimento é `[segundos após o início, bpm]`. O `bpm` mostra onde a gravação perdeu batimentos (`beat_runs`): sem essa separação, a variação calculada sai errada. `hrv_complete` não apaga séries; quem apaga as que o Saúde não tem mais é `heartbeats_complete`, que o importador manda.
 - **Sono:** cada amostra é gravada na noite do seu fim (corte às 18:00). Na leitura, as amostras são reagrupadas em sessões (um intervalo de mais de 1 h separa duas sessões), e cada sessão conta inteira na noite em que terminou, como no app Saúde. "Na cama" soma só as amostras de cama. O HealthAPI usa outra regra (corta cada amostra às 18:00), então discorda daqui quando um sono começa antes das 18:00 e termina depois: o total das duas noites é o mesmo, a divisão entre elas não. Vale o app Saúde.
 - **Problemas conhecidos, ainda abertos:**
-  - Passos do histórico: a carga antiga veio em totais diários sem origem, e cada um é a soma dos dois aparelhos. Ali não dá para separar, e o total fica acima do app (mediana de +38% em 14 dias conferidos). Comparar um mês antigo com um recente mostra uma queda que não existiu. Só recarregar as amostras brutas corrige (#20).
+  - Passos do histórico: a carga antiga veio em totais diários sem origem, e cada um é a soma dos dois aparelhos. Ali não dá para separar, e o total fica acima do app (mediana de +38% em 14 dias conferidos). Comparar um mês antigo com um recente mostra uma queda que não existiu. Só as amostras da exportação do app Saúde corrigem, e nunca o primeiro dia importado (#20).
 - **Referência de verdade é o app Saúde no iPhone.** Outros conectores de saúde podem estar desatualizados.
 
 ## Atalho do iOS (vive no iPhone, fora do repo)
@@ -75,14 +77,15 @@ A CI (`.github/workflows/ci.yml`) roda esses mesmos comandos em toda PR. Rode tu
 - **O que demora é a janela, não o limite:** o iPhone lê todos os dias da busca antes de cortar. Não passe de 2.500 amostras por envio.
 - O comando `uv run python -m health_sync.shortcut --url … --out …` gera dois atalhos. `Health Sync chave` guarda o token e só é importado uma vez. `Health Sync` envia os dados e pega o token com ele. Não os edite no iPhone: mude o gerador, aumente `VERSION` e peça ao dono para importar de novo só o `Health Sync`. `get_health_overview` mostra a versão que enviou por último.
 - Uma execução automática que ficou pela metade é retomada, não repetida: o atalho lista os grupos em `GET /ingest/recent` e pula os que chegaram inteiros há menos de 60 minutos (`by_type`, em `get_health_overview`). A execução manual envia sempre tudo. Para saber que grupos uma execução aproveitou, compare os `POST /ingest` dos logs com o `at` de cada tipo.
+- **Cinco tipos, os treinos, as metas e o batimento a batimento não passam pelo atalho,** porque o app Atalhos não os lê. Entram pela exportação do app Saúde ([docs/historico.md](docs/historico.md)), como o histórico, e só ficam em dia quando alguém exporta e importa de novo.
 - O app Atalhos precisa de permissão para ler cada tipo (app Saúde › foto › Apps › Atalhos). Sem ela, a busca também vem vazia.
 - Na ação "Buscar Amostras de Saúde", escolha o tipo na lista do próprio iPhone. Um nome de tipo que o iPhone não reconhece (por exemplo, `"Sleep Analysis"` gerado por script) é importado sem erro, mas a busca volta vazia: "Nenhuma Amostra Encontrada". No iOS atual em português, o tipo de sono se chama **Sono** na lista; dentro do plist o valor é `Sleep` (como `Steps`, `Resting Heart Rate` e `Heart Rate Variability`).
 - Para gerar `.shortcut` por script: edite o plist com `plistlib` e assine com `shortcuts sign --mode anyone`. Veja as armadilhas em [docs/atalho.md](docs/atalho.md).
   - O filtro "nos últimos N dias" usa `Unit` 16 (dias).
   - Não use "Agrupar por": os horários de fim ficam instáveis e quebram a chave de upsert.
-- Na primeira vez que um tipo de dado sai para o domínio do serviço, o iOS pergunta se o atalho pode enviar amostras de saúde. Automações ficam paradas nessa pergunta até alguém escolher "Permitir Sempre".
-- Com o iPhone bloqueado o Atalho não lê o Saúde, então uma automação de "Hora do Dia" não envia nada. Use um gatilho que só dispara com o iPhone em uso ("App › É Aberto"). No iOS 26 a automação é um atalho com gatilho: **+** › categoria Automação. Detalhes e a carga do histórico em [docs/atalho.md](docs/atalho.md).
-- Atalhos sincroniza entre Mac e iPhone com atraso, e uma cópia velha no Mac pode desfazer uma edição feita no iPhone. Depois de editar no iPhone, feche a janela do Atalhos no Mac e confira de novo no iPhone.
+- **Na primeira execução o iPhone faz perguntas:** se pode executar outro atalho, se pode ler cada tipo (escolha todos os dados) e, uma vez por envio, se pode mandar dados de saúde ao serviço. Uma automação fica parada na pergunta até alguém escolher "Permitir Sempre". Por isso, depois de importar, rode o atalho e a automação uma vez à mão.
+- Com o iPhone bloqueado o Atalho não lê o Saúde, então uma automação de "Hora do Dia" não envia nada. Use "App › É Aberto", com a palavra `auto` como entrada: com uma sincronização completa há menos de 60 minutos, ela só consulta `/ingest/recent` e para. Detalhes em [docs/atalho.md](docs/atalho.md).
+- Para importar, abra o arquivo no app Arquivos do iPhone. Atalhos sincroniza entre Mac e iPhone com atraso, e uma cópia velha no Mac pode desfazer uma edição feita no iPhone. Depois de editar no iPhone, feche a janela do Atalhos no Mac e confira de novo no iPhone.
 
 ## Deploy (Railway)
 
