@@ -26,6 +26,7 @@ from collections import Counter, defaultdict
 from collections.abc import Awaitable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from itertools import pairwise
 from statistics import fmean, mean
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
@@ -50,6 +51,7 @@ MAX_HEARTBEAT_DAYS = 7
 MAX_HEARTBEAT_SERIES = 100
 SESSION_GAP = timedelta(hours=1)
 MERGE_WINDOW = 15 * 60  # seconds; see merged_sum
+HEART_GAP = 45.0  # seconds; see _time_weighted
 TrendStat = Literal["value", "min", "max"]
 # The goals of one metric over time. The key is the local date a goal took effect, to hold
 # until the next, or "first/last", the days an import lists: it speaks for those days only.
@@ -171,14 +173,16 @@ def _merge_windows(sample: Sample) -> dict[int, float]:
 
 
 def _readings(metric: Metric, samples: Iterable[Sample]) -> list[Sample] | None:
-    """The readings of a day that adds up one source at a time; None for any other day.
+    """The readings of a day that shares with its neighbours what crosses midnight, or None.
+
+    Those are the totals, which also add up one source at a time, and the sound levels.
 
     Nothing else decides what a day is, so both sides of a midnight agree on who counts a
     sample that crosses it. A total loaded by day tells neither who recorded it nor when, and
     keeps its day whole. Units nobody can read have no say.
     """
     readable = [x for x in samples if metric.knows(x.unit)]
-    if metric.kind != "sum" or any(x.daily_aggregate for x in readable):
+    if not metric.splits_at_midnight or any(x.daily_aggregate for x in readable):
         return None
     return readable
 
@@ -198,11 +202,13 @@ def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
     return sum(by_source[min(by_source)] for by_source in windows.values())
 
 
-def _part(sample: Sample, start: datetime, end: datetime) -> Sample:
-    """What a sample recorded between `start` and `end`, its value split by time."""
+def _part(metric: Metric, sample: Sample, start: datetime, end: datetime) -> Sample:
+    """What a sample recorded between `start` and `end`: a total splits by time, a level stays."""
     low, high = max(sample.start, start), min(sample.end, end)
     if (low, high) == (sample.start, sample.end):
         return sample
+    if metric.kind != "sum":
+        return sample.model_copy(update={"start": low, "end": high})
     share = (high - low) / (sample.end - sample.start)
     return sample.model_copy(
         update={"start": low, "end": high, "value": float(sample.value) * share}
@@ -294,6 +300,35 @@ def _equivalent_level(levels: list[float], readings: list[Sample]) -> float:
     return loudest + 10 * math.log10(fmean(energies, weights=seconds))
 
 
+def _time_weighted(values: list[float], readings: list[Sample]) -> float:
+    """The average heart rate as HealthKit counts it, each reading by the time it stands for.
+
+    That is how long it lasted plus half the gap to each neighbour, with a gap counting for at
+    most 45 s. During a workout the Watch reads every few seconds, so a plain average would
+    give those minutes far more weight than the rest of the day.
+    """
+    ordered = sorted(zip(readings, values, strict=True), key=lambda x: (x[0].start, x[0].end))
+    gaps = [
+        min(max((b.start - a.end).total_seconds(), 0.0), HEART_GAP)
+        for (a, _), (b, _) in pairwise(ordered)
+    ]
+    # Nothing comes before the first reading or after the last: both count as a full gap.
+    sides = zip([HEART_GAP, *gaps], [*gaps, HEART_GAP], strict=True)
+    weights = [
+        (x.end - x.start).total_seconds() + (before + after) / 2
+        for (x, _), (before, after) in zip(ordered, sides, strict=True)
+    ]
+    return fmean([value for _, value in ordered], weights=weights)
+
+
+def _average(metric: Metric, values: list[float], readings: list[Sample]) -> float:
+    if metric.equivalent_level:
+        return _equivalent_level(values, readings)
+    if metric.time_weighted:
+        return _time_weighted(values, readings)
+    return mean(values)
+
+
 def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
     """The samples of one day (or night) as one number, by the metric's rule.
 
@@ -314,15 +349,15 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
             x.start.replace(minute=0, second=0, microsecond=0) for x in items if stood(str(x.value))
         }
         return DayStats(float(len(hours)), samples=len(items))
-    if _readings(metric, items) is not None:
+    if metric.kind == "sum" and _readings(metric, items) is not None:
         # The Health app shows 55.5 steps as 55 and 0.619 km as 0.61.
         total = _round(merged_sum(metric, items), metric.integer, cut=True)
         return DayStats(total, samples=len(items))
     values = [metric.convert(float(x.value), x.unit) for x in items]
     if metric.kind == "sum":
         return DayStats(_round(sum(values), metric.integer), samples=len(values))
-    average = _equivalent_level(values, items) if metric.equivalent_level else mean(values)
-    return DayStats(_round(average), _round(min(values)), _round(max(values)), len(values))
+    average = _round(_average(metric, values, items))
+    return DayStats(average, _round(min(values)), _round(max(values)), len(values))
 
 
 def workout_heart(w: Workout, readings: list[Sample]) -> dict[str, float | None] | None:
@@ -743,7 +778,9 @@ class HealthService:
             if _readings(metric, after) is None:
                 end = max(x.end for x in today)
         # The day that takes the rest of a sample takes all of it: no later day looks this far back.
-        return [_part(x, start, x.end) for x in crossing] + [_part(x, x.start, end) for x in today]
+        return [_part(metric, x, start, x.end) for x in crossing] + [
+            _part(metric, x, x.start, end) for x in today
+        ]
 
     async def _series(self, metric: Metric, span: list[date]) -> dict[date, DayStats]:
         """The stats of each day in `span` that has data, reading only days on file."""
@@ -752,7 +789,7 @@ class HealthService:
             day
             for day in span
             if day in on_file
-            or (metric.kind == "sum" and day > date.min and day - timedelta(days=1) in on_file)
+            or (metric.splits_at_midnight and day > date.min and day - timedelta(days=1) in on_file)
         ]
         stats = await _gather(self._stats(metric, day) for day in days)
         return {day: x for day, x in zip(days, stats, strict=True) if x is not None}

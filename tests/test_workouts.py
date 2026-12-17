@@ -444,7 +444,7 @@ async def test_the_heart_rate_that_came_with_the_workout_wins(service: HealthSer
 async def test_without_it_every_tool_goes_by_the_readings(service: HealthService) -> None:
     await upload(service, row(at(14, 6)), **long_reading())
     listed, of_day, detailed = await shown(service)
-    assert listed == of_day == {"average": 125.0, "min": 110.0, "max": 140.0}
+    assert listed == of_day == {"average": 138.8, "min": 110.0, "max": 140.0}
     assert detailed.items() >= listed.items()
 
 
@@ -467,7 +467,7 @@ async def test_a_workout_kept_before_the_heart_rate_is_completed_by_the_next_imp
         for field in HEART:
             del kept[f"{field}_bpm"]
     store.objects[path] = json.dumps(old)
-    assert (await shown(service))[0] == {"average": 125.0, "min": 110.0, "max": 140.0}
+    assert (await shown(service))[0] == {"average": 138.8, "min": 110.0, "max": 140.0}
 
     again = row(at(14, 6), source="Watch", **heart("135", "98", "171"))
     assert (await upload(service, again, workout_complete="true"))["objects_written"] == 1

@@ -15,7 +15,8 @@ O servidor entende 38 tipos do Saúde, listados em [`metrics.py`](src/health_syn
 |---|---|
 | Totais (energia, minutos de exercício) | soma |
 | Passos, distância e lances de escada | soma, contando um só aparelho em cada 15 minutos: o Watch ou, sem ele, o iPhone |
-| Leituras (FC, VFC, peso, velocidade ao caminhar) | média, menor e maior valor |
+| FC | média em que cada leitura pesa o tempo que representa; menor e maior valor |
+| Outras leituras (VFC, peso, velocidade ao caminhar) | média, menor e maior valor |
 | FC em repouso e FC ao caminhar | a leitura mais nova do dia em cada relógio |
 | Som ambiente e dos fones | média da energia do som, em que cada leitura pesa o tempo que durou; menor e maior valor |
 | Sono, temperatura do pulso e distúrbios respiratórios | contam na noite em que terminam |

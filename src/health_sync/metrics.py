@@ -76,11 +76,17 @@ class Metric:
     integer: bool = False  # whole counts: "8.432" is eight thousand
     versioned: bool = False  # the Watch rewrites the day's reading; only the newest counts
     equivalent_level: bool = False  # decibels are logarithmic: average their energy over time
+    time_weighted: bool = False  # the day's average weighs each reading by the time it stands for
     nightly: bool = False  # measured during sleep: belongs to the night it ended, like sleep
 
     @property
     def numeric(self) -> bool:
         return self.kind in ("sum", "mean")
+
+    @property
+    def splits_at_midnight(self) -> bool:
+        """Whether a sample that crosses midnight counts in both days, each with its part."""
+        return self.kind == "sum" or self.equivalent_level
 
     @property
     def needs_value(self) -> bool:
@@ -141,7 +147,15 @@ _ALL = (
     Metric("stand_hours", "Stand Hour", "stand", "hours", "hours with at least 1 min standing"),
     Metric("daylight_min", None, "sum", "min", "time in daylight", _MIN),
     Metric("mindful_min", "Mindful Session", "minutes", "min", "mindful minutes"),
-    Metric("heart_rate", "Heart Rate", "mean", "bpm", "heart rate readings", _BPM),
+    Metric(
+        "heart_rate",
+        "Heart Rate",
+        "mean",
+        "bpm",
+        "heart rate readings",
+        _BPM,
+        time_weighted=True,
+    ),
     Metric(
         "resting_hr",
         "Resting Heart Rate",
