@@ -403,6 +403,9 @@ def check_groups(
         elif any(at and at > run.uploads[-1].end + CLOCK_SLACK for at in times[name]):
             why = "outro envio atualizou tipos dele depois desta execução"
             yield Finding(name, "inconclusivo", why, "repita com uma execução isolada")
+        elif run.closing is None and log.until - run.uploads[-1].end <= RUN_GAP:
+            why = "ainda não chegou, e o envio pode estar em andamento"
+            yield Finding(name, "inconclusivo", why, "exporte o registro de novo em 10 minutos")
         elif unclaimed == 0:
             why = "nenhum envio dele chegou ao servidor na última execução"
             yield Finding(name, "atenção", why, "rode o atalho com o iPhone desbloqueado")

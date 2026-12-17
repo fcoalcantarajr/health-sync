@@ -161,6 +161,10 @@ def test_a_group_that_never_came_is_told_from_one_that_was_not_recorded(tmp_path
     assert groups(found) == ["ok"] * 2 + ["atenção"] * 4
     assert "nenhum envio" in found["Grupo 3"].evidence
     assert found["Última conclusão"].state == "atenção"
+    # Seconds after its last upload, the run may still be going on.
+    log = {"since": at(-3600).isoformat(), "until": at(80).isoformat(), "requests": hits}
+    soon = look(tmp_path, status, hits, requests=save(tmp_path / "soon.json", log))
+    assert groups(soon) == ["ok"] * 2 + ["inconclusivo"] * 4
 
     status, hits = whole_run()
     for kind in GROUPS[2]:
