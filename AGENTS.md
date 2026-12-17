@@ -14,6 +14,8 @@ Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_T
 | `src/health_sync/service.py` | gravação (upsert) e agregações de leitura |
 | `src/health_sync/store.py` | `MemoryStore` (testes) e `S3Store` (produção) |
 | `src/health_sync/shortcut.py` | monta e assina o Atalho com todos os tipos e o que guarda o token |
+| `src/health_sync/doctor.py` | confere a sincronização, só leitura (`uv run health-sync doctor`) |
+| `docs/doctor.md` | o que o `doctor` prova, o que não prova e o formato das provas |
 | `docs/atalho.md` | como montar o Atalho no iPhone |
 | `docs/paridade-healthapi.md` | o que já substitui o HealthAPI e o que falta |
 
