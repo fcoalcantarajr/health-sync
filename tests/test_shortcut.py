@@ -7,13 +7,15 @@ import json
 import plistlib
 import subprocess
 from collections.abc import Iterator
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pytest
 from starlette.testclient import TestClient
 
-from health_sync import shortcut
+from health_sync import service, shortcut
 from health_sync.app import Settings, build_app
 from health_sync.metrics import METRICS
 from health_sync.shortcut import (
@@ -232,8 +234,8 @@ def test_command_refuses_a_bad_skip_file(
 class Phone:
     """Follows the generated actions as iOS does, knowing only the ones the generator uses.
 
-    As on the iPhone, a search that finds nothing ends the run, a refused request does not,
-    and a variable that never got a value has none.
+    As on the iPhone, a search that finds nothing ends the run, and so does a request that
+    does not get through. A refused one does not. A variable that never got a value has none.
     """
 
     def install(self, shortcut: shortcut.Shortcut, *answers: str) -> None:
@@ -250,12 +252,15 @@ class Phone:
         self.installed: dict[str, dict[str, Any]] = {}
         self.searched: list[str] = []
         self.notices: list[str] = []
+        self.requests: list[str] = []  # what got through, as "POST /ingest"
+        self.lose_connection_after: int | None = None  # requests of a run that get through
 
     def run(self, plist: dict[str, Any], given: str = "") -> str | None:
         """Return what the shortcut outputs, if anything."""
         results: dict[str, Any] = {}
         variables: dict[str, Any] = {}
         branches: list[bool] = []  # for each open If, whether the current branch runs
+        requests = 0
 
         def read(ref: dict[str, Any]) -> Any:
             if ref["Type"] == "ExtensionInput":
@@ -322,10 +327,15 @@ class Phone:
                 case "text.combine":
                     result = "\n".join(read(params["text"]["Value"]))
                 case "downloadurl":
+                    if requests == self.lose_connection_after:
+                        return None
+                    requests += 1
+                    method, url = params["WFHTTPMethod"], text(params["WFURL"])
+                    self.requests.append(f"{method} {urlsplit(url).path}")
                     body = params.get("WFJSONValues")
                     result = self.client.request(
-                        params["WFHTTPMethod"],
-                        text(params["WFURL"]),
+                        method,
+                        url,
                         headers=fields(params["WFHTTPHeaders"]),
                         json=None if body is None else fields(body),
                     ).text
@@ -427,6 +437,180 @@ def test_an_automatic_run_soon_after_a_full_sync_reads_nothing(phone: Phone) -> 
     phone.run(plist)  # by hand, it always goes ahead
     assert len(phone.searched) == 2 * len(NAMES)
     assert phone.notices == []
+
+
+def test_an_automatic_run_goes_on_from_where_the_last_one_was_cut(
+    phone: Phone, store: MemoryStore
+) -> None:
+    def read_by(given: str) -> set[str]:
+        phone.searched.clear()
+        phone.run(plist, given)
+        return set(phone.searched)
+
+    def names(*groups: dict[str, tuple[int, int]]) -> set[str]:
+        return {NAMES[key] for group in groups for key in group}
+
+    plist = build(URL).plist()
+    phone.lose_connection_after = 3  # the question and two uploads
+    assert read_by("auto") == names(*GROUPS[:3])  # the third was read and never arrived
+    assert set(status(store)["by_type"]) == {*GROUPS[0], *GROUPS[1]}
+
+    phone.lose_connection_after = 2  # the question and one upload
+    assert read_by("auto") == names(*GROUPS[2:4])
+    assert "last_full_sync_at" not in status(store)
+
+    phone.lose_connection_after = None
+    assert read_by("auto") == names(*GROUPS[3:])  # what was lost is read again
+    assert set(status(store)["by_type"]) == set(NAMES)
+    assert "last_full_sync_at" in status(store)
+    assert read_by("auto") == set()
+    assert phone.notices == []
+
+
+class Clock:
+    """The service's clock, moved by hand."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        clock = self
+        self.start = self.time = datetime.fromisoformat("2026-12-14T10:00:00-03:00")
+
+        class Clocked(datetime):
+            @classmethod
+            def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+                return clock.time.astimezone(tz)
+
+        monkeypatch.setattr(service, "datetime", Clocked)
+
+    def at(self, minutes: int) -> str:
+        """Move to `minutes` after the start, and say how the service writes that time."""
+        self.time = self.start + timedelta(minutes=minutes)
+        return self.time.isoformat()
+
+
+def test_a_whole_cycle_of_cuts_resumes_and_expiry_loses_nothing(
+    phone: Phone, store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ask, send = "GET /ingest/recent", "POST /ingest"
+    plist = build(URL).plist()
+    clock = Clock(monkeypatch)
+
+    def run(given: str, cut_after: int | None = None) -> tuple[list[str], set[str]]:
+        """The requests that got through and the types read."""
+        phone.requests.clear()
+        phone.searched.clear()
+        phone.lose_connection_after = cut_after
+        phone.run(plist, given)
+        return list(phone.requests), set(phone.searched)
+
+    def names(*groups: dict[str, tuple[int, int]]) -> set[str]:
+        return {NAMES[key] for group in groups for key in group}
+
+    def walk(hour: int, name: str) -> str:
+        """One more reading on the iPhone. Returns its start."""
+        start = f"2026-12-14T{hour:02}:00:00-03:00"
+        end = f"2026-12-14T{hour:02}:05:00-03:00"
+        phone.health[name] = phone.health[name] | {"Start Date": start, "End Date": end}
+        return start
+
+    def stored(kind: str) -> set[str]:
+        objects = [
+            json.loads(v) for k, v in store.objects.items() if k.startswith(f"samples/{kind}/")
+        ]
+        return {sample["start"] for day in objects for sample in day.values()}
+
+    # The connection drops: two groups arrive and nothing says the sync finished.
+    first = clock.at(0)
+    assert run("auto", cut_after=3) == ([ask, send, send], names(*GROUPS[:3]))
+    assert set(status(store)["by_type"]) == {*GROUPS[0], *GROUPS[1]}
+    assert "last_full_sync_at" not in status(store)
+
+    # A new reading of a type that already arrived. The next run leaves that group for later.
+    late_steps = walk(9, "Steps")
+    second = clock.at(40)
+    assert run("auto", cut_after=2) == ([ask, send], names(*GROUPS[2:4]))
+    assert {status(store)["by_type"][key]["at"] for key in GROUPS[0]} == {first}
+    assert late_steps not in stored("steps")
+    assert "last_full_sync_at" not in status(store)
+
+    # The first two groups are now over an hour old: they go again, with the new reading.
+    # The third, sent 25 minutes ago, does not. The sync finishes.
+    finished = clock.at(65)
+    assert run("auto") == ([ask, *[send] * 6], names(*GROUPS[:2], *GROUPS[3:]))
+    assert late_steps in stored("steps")
+    assert {status(store)["by_type"][key]["at"] for key in GROUPS[2]} == {second}
+    assert status(store)["last_full_sync_at"] == finished
+
+    # The third group is over an hour old as well, and has a new reading, but the sync
+    # finished 40 minutes ago: opening the app again does not even try to send.
+    late_hrv = walk(11, NAMES["hrv"])
+    clock.at(105)
+    assert run("auto") == ([ask], set())
+    assert status(store)["last_full_sync_at"] == finished
+    assert late_hrv not in stored("hrv")
+
+    # By hand it sends everything, still within the hour, and brings the reading left behind.
+    by_hand = clock.at(110)
+    assert run("") == ([*[send] * 7], set(NAMES.values()))
+    assert late_hrv in stored("hrv")
+    assert {last["at"] for last in status(store)["by_type"].values()} == {by_hand}
+    assert status(store)["last_full_sync_at"] == by_hand
+    assert phone.notices == []
+
+
+def test_the_reading_a_resumed_sync_left_behind_comes_in_the_next_automatic_one(
+    phone: Phone, store: MemoryStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plist = build(URL).plist()
+    clock = Clock(monkeypatch)
+    clock.at(0)
+    phone.lose_connection_after = 2
+    phone.run(plist, given="auto")
+    phone.lose_connection_after = None
+    phone.health["Steps"] |= {
+        "Start Date": "2026-12-14T09:00:00-03:00",
+        "End Date": "2026-12-14T09:05:00-03:00",
+    }
+    clock.at(59)
+    phone.run(plist, given="auto")  # finishes without reading the first group again
+    assert "T09:00" not in store.objects["samples/steps/2026-12-14.json"]
+    clock.at(59 + 60)
+    phone.run(plist, given="auto")
+    assert "T09:00" in store.objects["samples/steps/2026-12-14.json"]
+
+
+def test_a_run_by_hand_sends_everything_after_one_that_was_cut(phone: Phone) -> None:
+    plist = build(URL).plist()
+    phone.lose_connection_after = 3
+    phone.run(plist, given="auto")
+    phone.lose_connection_after = None
+    phone.searched.clear()
+    phone.run(plist)
+    assert len(phone.searched) == len(NAMES)
+
+
+def test_an_automatic_run_sends_only_the_group_that_was_refused(
+    phone: Phone, store: MemoryStore
+) -> None:
+    plist = build(URL).plist()
+    good = phone.health["Heart Rate"]
+    phone.health["Heart Rate"] = good | {"Start Date": "yesterday"}
+    phone.run(plist, given="auto")
+    assert phone.notices == ["heart_rate"]
+    phone.health["Heart Rate"] = good
+    phone.searched.clear()
+    phone.run(plist, given="auto")
+    assert phone.searched == ["Heart Rate"]
+    assert "last_full_sync_at" in status(store)
+
+
+def test_groups_are_counted_after_leaving_types_out(phone: Phone) -> None:
+    plist = build(URL, skip={"weight", *GROUPS[0]}).plist()
+    phone.lose_connection_after = 2  # the question and what is now the first upload
+    phone.run(plist, given="auto")
+    phone.lose_connection_after = None
+    phone.searched.clear()
+    phone.run(plist, given="auto")
+    assert set(phone.searched) == {NAMES[key] for group in GROUPS[2:] for key in group}
 
 
 def test_cannot_mark_an_empty_selection_as_synced() -> None:

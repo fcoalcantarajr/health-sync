@@ -308,6 +308,9 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         """`recent` when every type synced within `minutes`, else `due`.
 
         An automation may fire many times an hour; the Shortcut asks before sending it all.
+        It also says what it sends in each upload, as one `group=steps,distance` per upload.
+        A `due` then names the uploads that did arrive within `minutes`, as in `due [1] [2]`:
+        a run the iPhone cut short goes on from there, instead of starting over.
         """
         if not _bearer_ok(request.headers.get("authorization"), settings.ingest_token):
             return JSONResponse({"error": "unauthorized"}, 401)
@@ -316,7 +319,11 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         except ValueError:
             return JSONResponse({"error": "minutes must be a number"}, 422)
         since = await service.minutes_since_full_sync()
-        return PlainTextResponse("recent" if since is not None and since < within else "due")
+        if since is not None and since < within:
+            return PlainTextResponse("recent")
+        groups = [group.split(",") for group in request.query_params.getlist("group")]
+        received = await service.groups_received(groups, within)
+        return PlainTextResponse(" ".join(["due", *(f"[{number}]" for number in received)]))
 
     app = server.streamable_http_app(
         stateless_http=True,

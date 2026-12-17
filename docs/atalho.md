@@ -61,7 +61,7 @@ Ao importar uma versão nova, repita esta seção: rode-a uma vez à mão e veja
 3. Adicione a ação **Executar Atalho**, escolha o `Health Sync` e aponte a entrada para esse Texto.
 4. Rode a automação uma vez pelo editor. Ela também pergunta se pode executar outro atalho, e sem essa resposta ficaria parada quando o app abrisse.
 
-A palavra `auto` avisa que a execução é automática. Se houve uma sincronização completa há menos de 60 minutos, o atalho só consulta `GET /ingest/recent` e para, sem ler o Saúde. Uma execução que parou no meio não conta como completa, então a próxima abertura tenta tudo outra vez. Rodado à mão, ele sempre envia. Reenviar não duplica nada.
+A palavra `auto` avisa que a execução é automática. Se houve uma sincronização completa há menos de 60 minutos, o atalho só consulta `GET /ingest/recent` e para, sem ler o Saúde. Uma execução que parou no meio não conta como completa: a próxima abertura envia só os grupos que faltaram. Rodado à mão, ele sempre envia tudo. Reenviar não duplica nada.
 
 O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. Para testar, abra o app no próprio iPhone: aberto pelo Espelhamento do iPhone, ele não disparou a automação.
 
@@ -69,7 +69,13 @@ O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS nã
 
 - De cada tipo, busca as amostras mais novas. Cada um tem a sua janela de dias e o seu limite de amostras, em `GROUPS`, no gerador. Passos, distância, FC e energia, medidos o tempo todo, procuram só uma ou duas semanas, e o limite deles cobre uns três dias. Os medidos de vez em quando, como o peso, procuram até 10 anos para trás, e a última leitura vem mesmo que seja antiga. Os outros procuram de um mês a um ano.
 - Faz seis envios, um por grupo de tipos, cada um com menos de 2.500 amostras. Vêm primeiro os grupos em que é mais difícil uma busca voltar vazia, porque ela impede tudo o que vem depois. Se o servidor recusar um grupo, os outros seguem.
-- Se tudo deu certo, não mostra nada. Se algum envio foi recusado, mostra um aviso só, no fim, com os tipos dos grupos recusados. Nesse caso a sincronização não conta como completa, e a próxima execução tenta tudo outra vez. Sem token, avisa e para antes de ler qualquer dado.
+- Se tudo deu certo, não mostra nada. Se algum envio foi recusado, mostra um aviso só, no fim, com os tipos dos grupos recusados. Nesse caso a sincronização não conta como completa, e a próxima execução tenta de novo. Sem token, avisa e para antes de ler qualquer dado.
+- Uma execução automática (a que recebe `auto`) pergunta antes ao servidor o que já chegou:
+  - Se houve uma sincronização completa há menos de 60 minutos, para ali e não envia nada.
+  - Se a última ficou pela metade, porque a conexão caiu ou um envio foi recusado, envia só os grupos que não chegaram inteiros nos últimos 60 minutos.
+  - Um grupo aproveitado pode ter até 60 minutos quando a sincronização se completa. O que o iPhone gravou nele nesse meio-tempo vem na próxima execução automática depois de uma hora, ou numa execução manual.
+  - Vale quando o servidor recebeu cada tipo, não quem mandou: uma carga pelo importador do histórico também conta, e o grupo pode ser pulado por até uma hora.
+- Uma execução manual envia sempre tudo.
 - No fim, informa a própria versão (`VERSION`, no gerador), que aparece em `get_health_overview`. O atalho importado não se atualiza sozinho: toda mudança no gerador pede uma versão nova e outra importação.
 
 ## Formato que o servidor espera
@@ -99,7 +105,7 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 - `<tipo>_complete`: `true` quando o envio traz todas as amostras do tipo entre a primeira e a última dele. Toda busca ordenada por data é assim, com ou sem limite. O servidor então apaga o que guardou nesse intervalo e o Saúde não tem mais. Não mande numa carga com "Agrupar por: Dia".
 - Para uma carga agrupada por dia, envie `steps_daily_aggregate=true` ou `hrv_daily_aggregate=true` nas colunas, ou `daily_aggregate=true` em cada objeto. Não use `_complete` nessa carga. Uma leitura nova sem origem continua individual por padrão. Para os arquivos anteriores a essa marca, o servidor presume que um registro único sem origem de passos ou VFC veio da carga agrupada.
   - Se o primeiro dia do envio já está no servidor como um agregado (uma amostra sem origem que vale pelo dia inteiro), o agregado fica, e as amostras desse dia são ignoradas. O envio pode ter começado no meio do dia, e somar os dois daria um número errado. Nos dias seguintes, as amostras tomam o lugar do agregado.
-- `sync_finished`: `true` num último envio, depois que todos os tipos chegaram. É o que `GET /ingest/recent` consulta para dizer se vale a pena sincronizar de novo.
+- `sync_finished`: `true` num último envio, depois que todos os tipos chegaram. É o que `GET /ingest/recent` consulta para dizer se vale a pena sincronizar de novo. Um envio que chega sem ele conta só para os grupos daquele envio.
 - `goal_active_energy` (kcal), `goal_exercise_min` (minutos) e `goal_stand_hours` (horas): as metas diárias de atividade, como número ou texto (`500`, `1.200`, `12`). Ausente ou vazio não muda nada. Zero, negativo ou texto que não é número recusa o envio inteiro com 422.
   - Cada meta vale a partir do dia em que chega. Os dias anteriores ficam com a antiga, ou sem meta; de vários envios no mesmo dia, vale o último.
   - Podem ir em todo envio: o servidor só grava quando a meta muda. O resumo do dia mostra a meta, o valor e se ela foi batida; o da semana, em quantos dias.

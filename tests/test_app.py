@@ -79,6 +79,23 @@ def test_types_without_a_value_do_not_cost_the_group_they_come_in(client: TestCl
     }
 
 
+def test_an_unfinished_sync_says_which_groups_arrived(client: TestClient) -> None:
+    def recent(*groups: str, minutes: str = "60") -> str:
+        params: dict[str, str | list[str]] = {"minutes": minutes, "group": list(groups)}
+        return client.get("/ingest/recent", params=params, headers=_auth(INGEST)).text
+
+    assert recent("steps") == "due"
+    sample = {"start": "2026-12-14T08:00:00-03:00", "end": "2026-12-14T08:05:00-03:00"}
+    readings = [{**sample, "type": kind, "value": 1} for kind in ("steps", "weight")]
+    client.post("/ingest", json={"samples": readings}, headers=_auth(INGEST))
+    assert recent("steps", "steps,distance", "weight,steps") == "due [1] [3]"
+    assert recent("steps", minutes="0") == "due"  # too long ago
+    assert recent("", "no-such-type") == "due"
+    assert recent() == "due"  # version 9 of the Shortcut lists no groups: it sends them all
+    client.post("/ingest", json={"sync_finished": "true"}, headers=_auth(INGEST))
+    assert recent("steps", "distance") == "recent"
+
+
 def test_shortcut_skips_a_run_right_after_a_full_sync(client: TestClient) -> None:
     def recent(**params: str) -> tuple[int, str]:
         resp = client.get("/ingest/recent", params=params, headers=_auth(INGEST))
