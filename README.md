@@ -50,6 +50,9 @@ uv run pytest
 uv run ruff check . && uv run ruff format --check . && uv run mypy src
 ```
 
+Para saber se a sincronização está em dia, sem mudar nada: `uv run health-sync doctor`, explicado em
+[docs/doctor.md](docs/doctor.md).
+
 Instruções para agentes de código (e o fluxo de branch, PR e deploy) em [AGENTS.md](AGENTS.md).
 
 ## Limitações conhecidas

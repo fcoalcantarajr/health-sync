@@ -11,6 +11,9 @@ dependencies = [
     "uvicorn>=0.57.0",
 ]
 
+[project.scripts]
+health-sync = "health_sync.doctor:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -83,5 +83,6 @@ A exportação também traz os anos anteriores dos tipos que chegam pelo atalho,
 | [#35](https://github.com/fcoalcantarajr/health-sync/pull/35) | Batimento a batimento de cada leitura de VFC, pela exportação, lido por `get_heartbeats` |
 | [#36](https://github.com/fcoalcantarajr/health-sync/pull/36) | FC média, mínima e máxima de cada treino como o app Saúde as guarda |
 | [#37](https://github.com/fcoalcantarajr/health-sync/pull/37) | Energia, exercício, minutos em pé e luz do dia contados uma vez só quando dois aparelhos registram juntos |
+| [#39](https://github.com/fcoalcantarajr/health-sync/pull/39) | `health-sync doctor`: diz no Mac, só lendo, se a sincronização está em dia e o que falta provar |
 
 Fora do repositório, no iPhone e no claude.ai: o atalho versão 9 está instalado e já completou uma sincronização, uma automação o chama ao abrir um app de uso diário, e o conector do claude.ai lê os dados.

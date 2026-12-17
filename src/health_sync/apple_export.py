@@ -488,7 +488,7 @@ def _types(text: str) -> tuple[str, ...]:
     return names
 
 
-def _service(text: str) -> str:
+def service_address(text: str) -> str:
     """The address of the service. Only a local one may do without encryption."""
     if not re.match(r"https://|http://(localhost|127\.0\.0\.1)(:|/|$)", text):
         raise argparse.ArgumentTypeError("must start with https://, for the token goes with it")
@@ -498,7 +498,7 @@ def _service(text: str) -> str:
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Import an Apple Health export.")
     parser.add_argument("zip", type=Path, help="the file the Health app exported")
-    parser.add_argument("--url", type=_service, help="the service, such as https://host")
+    parser.add_argument("--url", type=service_address, help="the service, such as https://host")
     parser.add_argument("--since", type=date.fromisoformat, help="first day, YYYY-MM-DD")
     parser.add_argument(
         "--until",
