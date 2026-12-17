@@ -1,26 +1,22 @@
-# Montando o Atalho "Health Sync"
+# O Atalho "Health Sync"
 
-Há dois jeitos de ter o atalho:
+O atalho lê no iPhone as amostras mais novas do app Saúde e manda para o serviço. Um comando deste repositório monta os arquivos. No iPhone, você importa, responde às permissões uma vez e liga a automação.
 
-- **Gerado**, com todos os tipos que o app Atalhos lê: um comando monta o arquivo, e você só importa. É a próxima seção.
-- **Montado à mão**, com poucos tipos: o [passo a passo](#passo-a-passo) lê os últimos 3 dias e faz um `POST /ingest` por métrica.
+- O passado, os treinos, as metas, o batimento a batimento e cinco tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
+- Sem um Mac, dá para [montar à mão](#alternativa-montar-à-mão) um atalho menor.
 
-Nos dois, cada campo vai como uma coluna de texto, uma linha por amostra. Assim o atalho não precisa de "Repetir com Cada", que leva minutos com algumas centenas de amostras.
+## 1. Gerar no Mac
 
-## Atalho gerado, com todos os tipos
-
-Num Mac, na raiz do repositório:
+Na raiz do repositório:
 
 ```bash
 uv run python -m health_sync.shortcut --url https://<serviço> --out ~/Downloads
 ```
 
-O comando monta e assina dois arquivos:
+Saem dois arquivos assinados:
 
-- **`Health Sync chave.shortcut`** guarda o `INGEST_TOKEN`. Importe uma vez só e cole o token quando o iPhone pedir. Não mude o nome dele: é por ele que o outro o encontra.
-- **`Health Sync.shortcut`** lê o Saúde e envia. Não tem segredo nem pergunta: pega o token com o primeiro. Numa versão nova, só este precisa ser importado de novo.
-
-Depois de importar, rode o `Health Sync` com o iPhone desbloqueado. Na primeira vez o iPhone pergunta se ele pode executar o outro atalho e se pode enviar cada tipo de dado: escolha **Permitir Sempre** ([privacidade](#2-privacidade)). Se a execução ficar parada logo depois de uma permissão, pare e rode de novo.
+- **`Health Sync chave.shortcut`** guarda o `INGEST_TOKEN`. Só é importado uma vez. Não mude o nome dele: é por ele que o outro o encontra.
+- **`Health Sync.shortcut`** lê o Saúde e envia. Não tem segredo: pega o token com o primeiro. Numa versão nova, só este precisa ser importado de novo.
 
 **Deixe de fora os tipos que você não tem.** Uma busca vazia para o atalho inteiro. Escreva as chaves de [`metrics.py`](../src/health_sync/metrics.py), uma por linha, em `local/skip-types.txt`, ou aponte outro arquivo com `--skip-file`:
 
@@ -32,11 +28,48 @@ vo2max
 
 O git ignora a pasta `local/` e os arquivos `.shortcut`, porque os dois mostram que dados a pessoa tem. Se uma busca vier vazia mesmo assim, o aviso do iPhone traz o nome do tipo em inglês: ponha a chave dele na lista, gere e importe de novo. Os tipos que o Atalhos não lê já ficam de fora sozinhos; a [tabela](#tipos-e-formatos-esperados) diz quais são.
 
-O que o atalho faz:
+## 2. Importar no iPhone
 
-- De cada tipo, busca as amostras mais novas. Cada um tem a sua janela de dias e o seu limite de amostras, em `GROUPS`, no gerador. Um tipo medido de vez em quando procura até 10 anos para trás, e a última leitura vem mesmo que seja antiga. Um tipo medido o tempo todo procura só uma ou duas semanas, e o limite cobre uns três dias.
-- Faz um envio por grupo de tipos, com até 2.500 amostras. Vêm primeiro os grupos em que é mais difícil uma busca voltar vazia, porque ela impede tudo o que vem depois. Se o servidor recusar um grupo, os outros seguem.
-- Se tudo deu certo, não mostra nada. Se algum envio foi recusado, mostra um aviso só, no fim, com os tipos que faltaram. Nesse caso a sincronização não conta como completa, e a próxima execução tenta tudo outra vez. Sem token, avisa e para antes de ler qualquer dado.
+1. Copie os dois arquivos para a pasta **Shortcuts** do iCloud Drive.
+2. No iPhone, abra essa pasta no app **Arquivos** e toque no arquivo. O primeiro toque baixa, o segundo abre.
+3. No `Health Sync chave`, o iPhone mostra **Configurar Atalho**, com o campo do token: cole e adicione. O `Health Sync` não pergunta nada.
+
+Importar no Mac e esperar o app Atalhos sincronizar também funciona, mas às vezes demora minutos.
+
+## 3. Primeira execução
+
+Rode o `Health Sync` uma vez, com o iPhone desbloqueado, e responda às perguntas:
+
+| O iPhone pergunta | Quantas vezes | O que escolher |
+|---|---|---|
+| se pode executar outro atalho | uma | **Permitir Sempre** |
+| se o Atalhos pode ler um tipo do Saúde | uma por tipo | permitir, com **todos os dados** no período do histórico |
+| se pode enviar dados de saúde para o endereço do serviço | uma por envio; com todos os tipos, são seis | **Permitir Sempre** |
+
+A leitura também pode ser liberada antes, no editor do atalho: cada busca tem o botão **Permitir Acesso**.
+
+Pare e rode de novo se a busca ficar parada depois de uma permissão, ou se o iOS mostrar um erro interno dele ("ToolKit client implementation did not implement a ToolDialogHandler…"). Nos dois casos, isso resolveu.
+
+Depois das perguntas, uma execução completa leva de um a três minutos e termina em silêncio. Para conferir, `get_health_overview` mostra a hora da última sincronização completa e a versão do atalho.
+
+Ao importar uma versão nova, repita esta seção: rode-a uma vez à mão e veja se a automação aponta para ela.
+
+## 4. Automação
+
+1. No app Atalhos, toque em **+** › categoria **Automação** › **App** › **É Aberto** e escolha um app que você abre todo dia. Se o iPhone der a opção, marque **Executar Imediatamente**. Desligue **Notificar**.
+2. Adicione a ação **Texto** com a palavra `auto`.
+3. Adicione a ação **Executar Atalho**, escolha o `Health Sync` e aponte a entrada para esse Texto.
+4. Rode a automação uma vez pelo editor. Ela também pergunta se pode executar outro atalho, e sem essa resposta ficaria parada quando o app abrisse.
+
+A palavra `auto` avisa que a execução é automática. Se houve uma sincronização completa há menos de 60 minutos, o atalho só consulta `GET /ingest/recent` e para, sem ler o Saúde. Uma execução que parou no meio não conta como completa, então a próxima abertura tenta tudo outra vez. Rodado à mão, ele sempre envia. Reenviar não duplica nada.
+
+O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. Para testar, abra o app no próprio iPhone: aberto pelo Espelhamento do iPhone, ele não disparou a automação.
+
+## O que o atalho faz
+
+- De cada tipo, busca as amostras mais novas. Cada um tem a sua janela de dias e o seu limite de amostras, em `GROUPS`, no gerador. Passos, distância, FC e energia, medidos o tempo todo, procuram só uma ou duas semanas, e o limite deles cobre uns três dias. Os medidos de vez em quando, como o peso, procuram até 10 anos para trás, e a última leitura vem mesmo que seja antiga. Os outros procuram de um mês a um ano.
+- Faz seis envios, um por grupo de tipos, cada um com menos de 2.500 amostras. Vêm primeiro os grupos em que é mais difícil uma busca voltar vazia, porque ela impede tudo o que vem depois. Se o servidor recusar um grupo, os outros seguem.
+- Se tudo deu certo, não mostra nada. Se algum envio foi recusado, mostra um aviso só, no fim, com os tipos dos grupos recusados. Nesse caso a sincronização não conta como completa, e a próxima execução tenta tudo outra vez. Sem token, avisa e para antes de ler qualquer dado.
 - No fim, informa a própria versão (`VERSION`, no gerador), que aparece em `get_health_overview`. O atalho importado não se atualiza sozinho: toda mudança no gerador pede uma versão nova e outra importação.
 
 ## Formato que o servidor espera
@@ -53,13 +86,13 @@ Um objeto JSON com cinco campos por métrica: `<tipo>_start`, `<tipo>_end`, `<ti
 }
 ```
 
-- Tipos: qualquer chave de [`metrics.py`](../src/health_sync/metrics.py). O atalho atual envia `steps`, `resting_hr`, `hrv` e `sleep`.
+- Tipos: qualquer chave de [`metrics.py`](../src/health_sync/metrics.py). O atalho gerado envia os 33 que o app Atalhos lê.
 - `start`, `end` e `value` precisam ter o mesmo número de linhas. `unit` e `source` podem vir vazios.
 - Em `mindful_min`, `noise_events` e `high_hr_events` só o horário conta, e o iPhone pode não mandar valor. Ali o servidor ignora a coluna `value` que faltar ou que não tiver uma linha por amostra.
 - Datas **sempre com fuso** (formato `yyyy-MM-dd'T'HH:mm:ssXXXXX`). Sem fuso, o servidor responde 422.
 - Números podem vir no formato brasileiro (`72,5`, `8.432`); o servidor converte.
 - No sono, `value` é o nome do estágio como o iPhone mostra (`Na Cama`, `Essencial`, `Profundo`, `REM`, `Sem Dormir`…, em português ou inglês).
-- O formato antigo, com uma lista `samples` de objetos, continua sendo aceito.
+- O servidor também aceita uma lista `samples`, com um objeto por amostra. É o formato que a [exportação](historico.md) usa.
 
 Campos opcionais, para um atalho que sincroniza todos os tipos:
 
@@ -70,7 +103,7 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 - `goal_active_energy` (kcal), `goal_exercise_min` (minutos) e `goal_stand_hours` (horas): as metas diárias de atividade, como número ou texto (`500`, `1.200`, `12`). Ausente ou vazio não muda nada. Zero, negativo ou texto que não é número recusa o envio inteiro com 422.
   - Cada meta vale a partir do dia em que chega. Os dias anteriores ficam com a antiga, ou sem meta; de vários envios no mesmo dia, vale o último.
   - Podem ir em todo envio: o servidor só grava quando a meta muda. O resumo do dia mostra a meta, o valor e se ela foi batida; o da semana, em quantos dias.
-- `goals`: as metas de dias passados, uma linha por dia. O app Atalhos não lê as metas dos anéis, então elas vêm da exportação do app Saúde. Cada meta é opcional e segue a validação dos campos acima:
+- `goals`: as metas de dias passados, uma linha por dia. Elas vêm da exportação do app Saúde. Cada meta é opcional e segue a validação dos campos acima:
 
   ```json
   {
@@ -92,72 +125,24 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 
 O servidor também aceita `workout_start`, `workout_end` (datas com fuso) e `workout_activity`. Cada linha representa um treino. As colunas opcionais são `workout_duration` (por exemplo, `1 h 5 min`), `workout_energy` (kcal), `workout_distance` (km), `workout_source` e a FC em bpm, sem a unidade, em `workout_hr_average`, `workout_hr_min` e `workout_hr_max` (as três ou nenhuma). Mantenha uma linha vazia quando faltar um valor. Sem duração, vale o intervalo entre início e fim.
 
-Use `workout_complete=true` só para uma sequência completa por data de início. O servidor remove treinos ausentes estritamente entre o primeiro e o último início. Um envio vazio preserva tudo. A lista `workouts` continua válida. O gerador ainda não busca treinos. Falta confirmar os campos e unidades disponíveis no iPhone.
+Use `workout_complete=true` só para uma sequência completa por data de início. O servidor remove treinos ausentes estritamente entre o primeiro e o último início. Um envio vazio preserva tudo. A lista `workouts`, com um objeto por treino, continua válida.
 
-## Passo a passo
+Limites: cada `POST` aceita até 5 MB, e cada consulta MCP cobre até 366 dias.
 
-### 0. Variáveis fixas
-1. **Texto** → URL do serviço terminando em `/ingest`. **Definir Variável** `URL`.
-2. **Texto** → o `INGEST_TOKEN`. **Definir Variável** `Token`.
+## Alternativa: montar à mão
 
-### 1. Uma métrica (repita para cada uma)
+É o modelo antigo, para quem não tem um Mac e quer só alguns tipos. Ele não informa a versão, não marca a sincronização como completa e não limpa o que o Saúde apagou. Também não entende a palavra `auto`: numa automação, reenvia tudo a cada vez que o app abre.
 
-| Métrica | Tipo na lista do iPhone | `<tipo>` |
-|---|---|---|
-| Passos | Passos | `steps` |
-| FC em repouso | Frequência Cardíaca em Repouso | `resting_hr` |
-| VFC | Variabilidade da Frequência Cardíaca | `hrv` |
-| Sono | Sono | `sleep` |
+1. **Texto** com a URL do serviço, terminando em `/ingest`, e **Texto** com o `INGEST_TOKEN`. Guarde cada um numa variável.
+2. **Buscar Amostras de Saúde**: o tipo, escolhido na lista do iPhone; `Data de Início` nos últimos **3 dias**; sem limite e sem "Agrupar por", que muda os horários de fim e cria um registro novo a cada envio.
+3. Cinco ações **Combinar Texto** com **Novas Linhas**: início e fim no formato `yyyy-MM-dd'T'HH:mm:ssXXXXX`, valor, unidade e origem.
+4. **Obter Conteúdo do URL**: método **POST**, cabeçalho `Authorization` = `Bearer ` + token (com o espaço) e corpo JSON com `<tipo>_start`, `<tipo>_end`, `<tipo>_value`, `<tipo>_unit` e `<tipo>_source`. A resposta esperada é `{"ok": true, "samples": …}`.
 
-1. **Buscar Amostras de Saúde**:
-   - **Tipo:** escolha na lista do iPhone, conforme a tabela.
-   - **Filtro:** `Data de Início` está nos últimos **3 dias**.
-   - **Ordem:** por Data de Início, mais antigos primeiro.
-   - **Sem limite e sem "Agrupar por".** Agrupar gera horários de fim instáveis, e cada reenvio viraria um registro novo.
-2. Cinco ações **Combinar Texto**, todas com separador **Novas Linhas**, aplicadas às amostras encontradas:
-   1. Data de Início, formatada como data personalizada `yyyy-MM-dd'T'HH:mm:ssXXXXX`.
-   2. Data de Término, no mesmo formato.
-   3. Valor.
-   4. Unidade.
-   5. Origem.
-3. **Obter Conteúdo do URL**:
-   - **URL:** a variável `URL`, método **POST**.
-   - **Cabeçalho:** `Authorization` = `Bearer ` + `Token` (com o espaço).
-   - **Corpo JSON:** campos `<tipo>_start`, `<tipo>_end`, `<tipo>_value`, `<tipo>_unit` e `<tipo>_source`, cada um com o texto combinado correspondente.
-4. **Mostrar Notificação** com o resultado (resposta esperada: `{"ok": true, "samples": …}`).
+Monte um tipo, teste e duplique as ações de 2 a 4 para os outros. As permissões são as da seção 3, e o gatilho da automação é o da seção 4, sem a palavra `auto`.
 
-Dica: monte Passos inteiro, teste, depois **duplique** o bloco e troque o tipo e os nomes dos campos.
+## Histórico
 
-Atenção: se o atalho for gerado por script, o nome do tipo precisa ser exatamente o que o iPhone reconhece. Um nome desconhecido não dá erro na importação, mas a busca falha com "Nenhuma Amostra Encontrada". Na dúvida, abra a ação no iPhone e escolha o tipo na lista.
-
-### 2. Privacidade
-Na primeira vez que cada tipo de dado é enviado, o iOS pergunta se o atalho pode enviar amostras de saúde para o domínio do serviço. Escolha **Permitir Sempre**. Sem isso, as automações ficam paradas nessa pergunta.
-
-### 3. Automação
-No iOS 26, uma automação é um atalho com gatilho: **+** › categoria **Automação** › escolha o gatilho › ação **Executar Atalho** › Health Sync.
-
-O gatilho precisa disparar com o iPhone desbloqueado. Com ele bloqueado, o iOS não deixa ler o Saúde e nada chega ao servidor: uma automação de **Hora do Dia** às 22:10, com o iPhone bloqueado, não fez nenhum `POST`. Por isso, prefira **App › É Aberto**, com um app que você abre todo dia. Reenviar a mesma janela é idempotente, então rodar várias vezes por dia não duplica nada. Esse gatilho não dispara quando o app é aberto pelo Espelhamento do iPhone; teste com o iPhone na mão.
-
-### 4. Histórico (carga inicial)
-O atalho diário só cobre os últimos 3 dias. Para trazer o passado uma vez, duplique o atalho e mude só a cópia. Um ano amostra por amostra não funciona: a busca de passos e a de VFC param com "Houve um problema ao executar o atalho", porque são amostras demais.
-
-| Busca | Na cópia | Resultado |
-|---|---|---|
-| Passos | últimos 365 dias, **Agrupar por: Dia**, "Preencher Inf. Ausente" desligado | um total por dia |
-| FC em repouso | últimos 365 dias, sem agrupar | funciona (uma amostra por dia) |
-| VFC | últimos 365 dias, **Agrupar por: Dia**, "Preencher Inf. Ausente" desligado | uma média por dia |
-| Sono | não agrupe (os estágios se perdem); **últimos 90 dias** | 90 dias funcionam (cerca de 1.800 amostras); 120, 180 e 365 param com "Houve um problema" |
-
-Cuidados:
-- As amostras agrupadas chegam **sem origem** (`source` vazio). Nos dias que o atalho diário também já enviou, elas somam com as amostras brutas e o dia fica dobrado. Depois da carga, apague dos arquivos desses dias as amostras sem origem; as brutas sempre têm origem. Um envio com `<tipo>_complete`, como o do atalho gerado, faz essa troca sozinho em todos os dias que cobre, menos no primeiro.
-- "Agrupar por: Dia" só soma as amostras: o total diário de passos também conta duas vezes o que iPhone e Watch registram juntos (veja os problemas conhecidos no AGENTS.md).
-- Rode a cópia uma vez, com o Saúde acessível (iPhone desbloqueado ou pelo Espelhamento do iPhone), escolha "Permitir Uma Vez" nos avisos de privacidade e apague a cópia depois.
-
-Quando uma busca para com "Houve um problema", a falha é no iPhone, antes do envio: o servidor nem recebe aquele tipo. Na carga de 120 dias de sono, por exemplo, passos e FC em repouso chegaram, e o sono não.
-
-Para sono mais antigo que 90 dias, junte dois filtros de data na mesma busca e faça ela exigir os dois ao mesmo tempo: "está nos últimos 150 dias" e "não está nos últimos 90 dias", e assim por diante, 60 dias por vez. Esse caminho ainda não foi testado.
-
-Limites: cada `POST` aceita até 5 MB e cada consulta MCP cobre até 366 dias.
+O passado entra pela [exportação do app Saúde](historico.md). O jeito antigo era uma cópia do atalho com janela longa. Não use mais: uma busca de muitos meses para o atalho, e agrupar por dia troca as amostras por um total sem origem, que não separa iPhone e Watch. Quem já carregou o passado assim corrige com a exportação.
 
 ## Armadilhas ao gerar o atalho por script
 
@@ -172,13 +157,13 @@ Um atalho gerado com `plistlib` é importado mesmo quando está errado. Estes er
 - **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. O aviso é o mesmo para nome errado, falta de permissão e falta de amostra no período. Por isso a janela de cada tipo é a maior que ainda fica rápida, e os tipos da lista local ficam de fora.
 - **"Se" com a entrada do atalho vazia:** dá "Escolha um valor para cada parâmetro nesta ação". Passe a entrada por uma ação **Texto** antes de testar.
 - **"Tem qualquer valor" num texto vazio é verdadeiro.** Para saber se há conteúdo, teste com "contém". Já uma variável que nunca recebeu nada conta como vazia.
-- **Atalho que roda outro:** no iPhone funciona pelo nome e devolve texto, se o atalho chamado terminar com a ação **Parar e Gerar Saída** (`output`). O iPhone pergunta uma vez se pode; até alguém responder, uma automação pode ficar parada ali. No Mac, a confirmação aparece fora do app Atalhos.
-- **Permissão dada no meio da execução** às vezes deixa a busca parada. Pare e rode de novo.
+- **Atalho que roda outro:** no iPhone funciona pelo nome e devolve texto, se o atalho chamado terminar com a ação **Parar e Gerar Saída** (`output`). O iPhone pergunta uma vez se pode. No Mac, a confirmação aparece fora do app Atalhos.
 - **Assinar às vezes falha na primeira tentativa.** Repita o `shortcuts sign`.
 
 Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "Nome"`. As ações do Saúde não funcionam no Mac, e a pergunta de acesso à rede aparece fora do app Atalhos. Para testar sem importar nada, `tests/test_shortcut.py` executa as ações geradas contra o servidor, com dados inventados.
 
 ## Segurança do token
+
 - O atalho que guarda o `INGEST_TOKEN` (o `Health Sync chave` ou o montado à mão) não deve ser compartilhado nem exportado. Quem tiver o token pode gravar ou sobrescrever dados.
 - Se vazar, gere outro no Railway (variável `INGEST_TOKEN`), espere o redeploy e troque o texto nesse atalho.
 - O `INGEST_TOKEN` não abre o `/mcp`, e vice-versa.
@@ -187,10 +172,13 @@ Para testar a lógica sem o iPhone, importe no Mac e rode com `shortcuts run "No
 
 | Sintoma | Causa provável |
 |---|---|
+| Aviso "falta o token" | O `Health Sync chave` está sem texto: abra e cole o `INGEST_TOKEN` |
+| Aviso "o servidor recusou parte do envio" | Todos os grupos na lista: o token está errado. Só alguns: o servidor não aceitou o formato de algum tipo deles. Só `confirmação final`: os dados chegaram, mas a sincronização não contou como completa; rode de novo |
+| Busca parada, ou erro com "ToolKit" | Acontece na [primeira execução](#3-primeira-execução): pare e rode de novo |
 | 401 | Token errado ou falta o `Bearer ` |
 | 422 | Data sem fuso, ou colunas de uma métrica com número de linhas diferente; a resposta lista os primeiros erros |
-| "Nenhuma Amostra Encontrada" | Tipo não reconhecido pelo iPhone (escolha na lista), permissão de leitura desligada em Ajustes › Saúde › Atalhos, ou nenhum dado no período |
-| Nada chega de madrugada | O iOS pode bloquear o Saúde com o iPhone travado; a próxima execução cobre a janela de 3 dias |
+| "Nenhuma Amostra Encontrada" | Tipo não reconhecido pelo iPhone (escolha na lista), permissão de leitura desligada no app Saúde › sua foto › Apps › Atalhos, ou nenhum dado no período |
+| Nada chega de madrugada | O iOS bloqueia o Saúde com o iPhone travado. A próxima execução traz o que faltou, se vier em até uns três dias |
 | Passos, distância ou escadas diferentes do app Saúde | Num dia de passos da carga do histórico, sem origem, não dá para separar iPhone e Watch. Nos outros, veja se o Watch está acima do iPhone em Fontes de Dados e Acesso, na tela do tipo: o servidor supõe essa ordem |
 
 ## Tipos e formatos esperados

@@ -1,6 +1,6 @@
 # Histórico pela exportação do app Saúde
 
-O atalho traz só as amostras mais novas de cada tipo, e cinco tipos ele nem consegue ler: `daylight_min`, `breathing_disturbances`, `sound_reduction`, `noise_events` e `physical_effort`. Treinos e metas dos anéis, muito menos. A exportação do próprio app Saúde tem tudo, de todos os anos. Um comando no Mac lê esse arquivo e envia ao servidor.
+O atalho traz só as amostras mais novas de cada tipo, e cinco tipos ele nem consegue ler: `daylight_min`, `breathing_disturbances`, `sound_reduction`, `noise_events` e `physical_effort`. Treinos, metas dos anéis e batimento a batimento, muito menos. A exportação do próprio app Saúde tem tudo, de todos os anos. Um comando no Mac lê esse arquivo e envia ao servidor.
 
 ## Passo a passo
 
@@ -29,6 +29,8 @@ O atalho traz só as amostras mais novas de cada tipo, e cinco tipos ele nem con
 | `--dry-run` | mostra, sem enviar |
 
 Se a conexão cair no meio, rode o mesmo comando de novo.
+
+O que só vem por aqui não chega sozinho: para dados novos, repita os passos com outra exportação.
 
 ## O que acontece com o que já está no servidor
 
