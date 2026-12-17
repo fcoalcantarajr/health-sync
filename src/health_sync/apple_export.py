@@ -85,8 +85,7 @@ IDENTIFIERS = {
 assert IDENTIFIERS.keys() == METRICS.keys(), "every metric has its identifier"
 KEYS = {identifier: key for key, identifier in IDENTIFIERS.items()}
 
-# What the Shortcut sends for each value on an iPhone in Portuguese. In this order, when two
-# records of the same time differ, a sleep stage wins over just being in bed.
+# What the Shortcut sends for each value on an iPhone in Portuguese.
 LABELS = {
     "HKCategoryValueSleepAnalysisInBed": "Na Cama",
     "HKCategoryValueSleepAnalysisAsleep": "Dormindo",  # before iOS 16
@@ -110,7 +109,6 @@ EVERYTHING = (*METRICS, "heartbeats", "workouts", "goals")
 _DOCTYPE = re.compile(rb"<!DOCTYPE[^\[>]*(?:\[.*?\]\s*)?>", re.DOTALL)
 # Start, end, source, value and unit. Big-endian, so that the packed rows sort by start.
 _ROW = struct.Struct(">qqHdH")
-_KEY = 18  # the bytes of a row that make its key: start, end and source
 
 
 # ---- reading the file --------------------------------------------------------------
@@ -186,6 +184,23 @@ def _total(workout: ElementTree.Element, name: str) -> str:
     return f"{total:.4f} {workout.get(f'{name}Unit')}" if total else ""
 
 
+def _heart_rate(workout: ElementTree.Element) -> dict[str, str]:
+    """The average, minimum and maximum heart rate of a workout, in bpm, or blanks.
+
+    The readings in the file cannot replace them. Of some workouts it has a single reading for
+    many minutes, with their average, and the peak is only here.
+    """
+    metric = METRICS["heart_rate"]
+    found = workout.find(f"WorkoutStatistics[@type='{IDENTIFIERS['heart_rate']}']")
+    names = {"hr_average": "average", "hr_min": "minimum", "hr_max": "maximum"}
+    if found is None or not metric.knows(unit := found.get("unit")):
+        return dict.fromkeys(names, "")
+    values = {field: float(found.get(x) or 0) for field, x in names.items()}
+    if not all(values.values()):  # the server takes all three or none
+        return dict.fromkeys(names, "")
+    return {field: f"{metric.convert(value, unit):.4f}" for field, value in values.items()}
+
+
 class Export:
     """What an export has for the server, under the server's keys.
 
@@ -251,6 +266,7 @@ class Export:
                 or _total(element, "totalEnergyBurned"),
                 "distance": _amounts(element, "Distance") or _total(element, "totalDistance"),
                 "source": _source(element.get("sourceName", "")),
+                **_heart_rate(element),
             }
         )
 
@@ -319,15 +335,18 @@ class Export:
         return [kind for kind in METRICS if self._rows.get(kind)]
 
     def rows(self, kind: str) -> Iterator[tuple[int, int, str, float | str, str]]:
-        """Start, end, source, value and unit of each sample, by start, one per key."""
+        """Start, end, source, value and unit of each sample, by start.
+
+        Two records may be alike to the last field: the Watch sometimes records a walk twice.
+        Both go, because the Health app counts both.
+        """
         texts = list(self._texts)
         numeric = METRICS[kind].numeric
         self._rows[kind].sort()
-        for row, following in pairwise(chain(self._rows[kind], (b"",))):
-            if row[:_KEY] != following[:_KEY]:
-                start, end, source, number, unit = _ROW.unpack(row)
-                value = number if numeric else texts[int(number)]
-                yield start, end, texts[source], value, texts[unit]
+        for row in self._rows[kind]:
+            start, end, source, number, unit = _ROW.unpack(row)
+            value = number if numeric else texts[int(number)]
+            yield start, end, texts[source], value, texts[unit]
 
     def samples(self, kind: str) -> Iterator[tuple[int, bytes]]:
         """The start of each sample and the sample as JSON, as the server takes it."""

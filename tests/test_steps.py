@@ -24,7 +24,10 @@ def minute(m: float) -> datetime:
     return datetime(2026, 3, 10, tzinfo=TZ) + timedelta(minutes=m)
 
 
-@pytest.fixture(params=["steps", "distance", "flights"])
+TOTALS = [key for key, metric in METRICS.items() if metric.kind == "sum"]
+
+
+@pytest.fixture(params=TOTALS)
 def kind(request: pytest.FixtureRequest) -> Any:
     return request.param
 
@@ -143,6 +146,48 @@ def test_one_source_alone_is_the_exact_sum(kind: str, source: str) -> None:
     assert total(kind, (source, 614, 617, 50)) == 50
 
 
+async def send(service: HealthService, kind: str, *items: Row) -> None:
+    """An unbroken upload, as the Shortcut and the import make them."""
+    payload = {"samples": rows(kind, *items), f"{kind}_complete": "true"}
+    await service.ingest(IngestPayload.model_validate(payload))
+
+
+BEFORE, AFTER = (WATCH, 590, 591, 1), (WATCH, 620, 621, 7)
+
+
+async def test_a_walk_recorded_twice_counts_twice(service: HealthService, kind: Any) -> None:
+    # Alike to the last field, yet two samples in Health, and the app counts both.
+    walk = (WATCH, 601, 605, 100)
+    await send(service, kind, BEFORE, walk, AFTER)  # one, as stored before there were copies
+    assert await day_value(service, kind, DAY) == 108
+    for _ in range(2):  # sending it again changes nothing
+        await send(service, kind, BEFORE, walk, walk, AFTER, (IPHONE, 602, 603, 50))
+        assert await day_value(service, kind, DAY) == 208
+    assert (await service.samples(kind, DAY, DAY))["total"] == 5
+    # Health dropped one of them, so the next unbroken upload does too.
+    await send(service, kind, BEFORE, walk, AFTER)
+    assert await day_value(service, kind, DAY) == 108
+
+
+@pytest.mark.parametrize("left", [(1,), (2,), (3,), (2, 1), (3, 2), (1, 3)])
+async def test_an_upload_cut_between_copies_changes_nothing(
+    service: HealthService, kind: Any, left: tuple[int, ...]
+) -> None:
+    copies = [(WATCH, 601, 605, value) for value in (1, 2, 3)]
+    await send(service, kind, BEFORE, *copies, AFTER)
+    # A search stops at its limit, here in the middle of the three. Nobody knows at which.
+    await send(service, kind, *[copies[i - 1] for i in left], AFTER)
+    assert await day_value(service, kind, DAY) == 14
+    await upload(service, kind, *[copies[i - 1] for i in left])  # nor without `_complete`
+    assert await day_value(service, kind, DAY) == 14
+
+
+async def test_a_copy_at_the_edge_still_takes_a_new_value(service: HealthService) -> None:
+    await upload(service, "distance", (WATCH, 601, 605, 0.1), (WATCH, 601, 605, 0.1))
+    await upload(service, "distance", (WATCH, 601, 605, 0.2), (WATCH, 601, 605, 0.3))
+    assert await day_value(service, "distance", DAY) == 0.5
+
+
 def test_decimals_are_cut_not_rounded() -> None:
     # As the Health app shows them. Splitting a sample is what leaves a fraction in a count.
     items = [(WATCH, 601, 602, 10), (IPHONE, 610, 620, 91)]
@@ -161,8 +206,23 @@ def test_distance_merges_after_converting_the_units() -> None:
     assert stats is not None and stats.value == 0.75
 
 
-def test_energy_still_adds_up() -> None:
-    assert total("active_energy", (WATCH, 601, 606, 1), (IPHONE, 601, 606, 2)) == 3
+def test_the_totals_are_the_types_that_healthkit_adds_up() -> None:
+    assert TOTALS == [
+        "steps",
+        "distance",
+        "flights",
+        "active_energy",
+        "basal_energy",
+        "exercise_min",
+        "stand_min",
+        "daylight_min",
+    ]
+
+
+def test_a_workout_app_next_to_the_watch_counts_once() -> None:
+    # An app saves the whole workout as one sample, while the Watch records minute by minute.
+    watch = [(WATCH, 600 + i, 601 + i, 5) for i in range(45)]
+    assert total("active_energy", *watch, (APP, 600, 645, 250)) == 225
 
 
 async def test_every_total_merges_and_raw_samples_stay(service: HealthService, kind: Any) -> None:

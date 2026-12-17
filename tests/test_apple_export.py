@@ -160,11 +160,11 @@ def test_the_other_categories() -> None:
         assert (sample["value"], sample["source"]) == ("", None)
 
 
-def test_samples_are_sorted_and_one_per_key() -> None:
+def test_samples_go_by_start_and_none_is_dropped() -> None:
     export = export_of(
         record("steps", "14 09:00:00", "20", "count"),
         record("steps", "14 08:00:00", "10", "count"),
-        record("steps", "14 08:00:00", "10", "count"),  # the same record twice
+        record("steps", "14 08:00:00", "10", "count"),  # the Watch recorded the walk twice
         record("steps", "14 08:00:00", "7", "count", source="iPhone"),
         # in bed on the iPhone and asleep on the Watch, at the same time: no source tells them
         record("sleep", "14 01:00:00", "HKCategoryValueSleepAnalysisAsleepREM"),
@@ -173,11 +173,25 @@ def test_samples_are_sorted_and_one_per_key() -> None:
     found = [(x["start"][11:13], x["source"], x["value"]) for x in sent(export, "steps")]
     assert sorted(found) == [
         ("08", "Apple Watch de Fulano", 10.0),
+        ("08", "Apple Watch de Fulano", 10.0),
         ("08", "iPhone", 7.0),
         ("09", "Apple Watch de Fulano", 20.0),
     ]
     assert found[-1][0] == "09"
-    assert [x["value"] for x in sent(export, "sleep")] == ["REM"]
+    assert sorted(x["value"] for x in sent(export, "sleep")) == ["Na Cama", "REM"]
+
+
+@pytest.mark.parametrize("limit", [4_000_000, 500])
+async def test_a_walk_recorded_twice_counts_twice(service: HealthService, limit: int) -> None:
+    # Also when an upload ends between the two, as happens with the small limit.
+    twice = [record("steps", "13 08:00:00", "10", "count", "13 08:05:00")] * 2
+    others = [record("steps", f"{d} 08:00:00", "1", "count") for d in (11, 12, 14)]
+    export = export_of(*others, *twice)
+    sizes = [len(json.loads(body)["samples"]) for _, body in bodies(export, limit)]
+    assert (len(sizes) > 1) == (limit == 500)
+    await load(service, export, limit)
+    assert (await service.daily_summary(date(2026, 12, 13)))["steps"] == 20
+    assert await load(service, export, limit) == 0
 
 
 def test_only_the_days_and_types_asked_for() -> None:
@@ -273,6 +287,54 @@ async def test_workouts_arrive_whole(service: HealthService) -> None:
     assert found[1]["source"] == "Apple Watch de Fulano"
     assert found[1]["heart_rate"]["average"] == 120.0
     assert await load(service, export_of(*elements)) == 0
+
+
+def heart_statistic(unit: str = "count/min", **values: str) -> str:
+    kept = {"average": "135.4", "minimum": "98", "maximum": "171", **values}
+    text = " ".join(f'{name}="{x}"' for name, x in kept.items() if x)
+    identifier = IDENTIFIERS["heart_rate"]
+    return f'<WorkoutStatistics type="{identifier}" {text} unit="{unit}"/>'
+
+
+async def test_a_workout_brings_its_heart_rate(service: HealthService) -> None:
+    """Its readings would say 120 to 130: Health merged them, and lost the ends."""
+    elements = [
+        workout("Running", "14 06:00:00", "14 07:00:00", heart_statistic()),
+        record("heart_rate", "14 06:10:00", "120", "count/min", "14 06:25:00"),
+        record("heart_rate", "14 06:30:00", "130", "count/min"),
+    ]
+    await load(service, export_of(*elements))
+    day = date(2026, 12, 14)
+    (found,) = await service.workouts(day, day)
+    assert found["heart_rate"] == {"average": 135.4, "min": 98.0, "max": 171.0}
+    assert await load(service, export_of(*elements)) == 0
+
+
+@pytest.mark.parametrize(
+    ("inner", "sent"),
+    [
+        (heart_statistic(), ("135.4000", "98.0000", "171.0000")),
+        (
+            heart_statistic("count/s", average="2", minimum="1.5", maximum="3"),
+            ("120.0000", "90.0000", "180.0000"),
+        ),
+        # all three or none: the server would refuse the rest, and the whole upload with it
+        (heart_statistic("bananas"), ("", "", "")),
+        (heart_statistic(minimum=""), ("", "", "")),
+        (heart_statistic(minimum="0"), ("", "", "")),
+        # of one part of the workout, not of all of it
+        (f"<WorkoutActivity>{heart_statistic()}</WorkoutActivity>", ("", "", "")),
+        ("", ("", "", "")),
+    ],
+)
+def test_the_heart_rate_of_a_workout_goes_in_bpm_or_blank(
+    inner: str, sent: tuple[str, str, str]
+) -> None:
+    export = export_of(workout("Running", "14 06:00:00", "14 07:00:00", inner))
+    ((_, body),) = bodies(export, 4_000_000, today=date(2027, 3, 1))
+    columns = json.loads(body)
+    assert tuple(columns[f"workout_hr_{name}"] for name in ("average", "min", "max")) == sent
+    assert len(IngestPayload.model_validate(columns).workouts) == 1
 
 
 async def test_older_exports_keep_the_totals_on_the_workout(service: HealthService) -> None:

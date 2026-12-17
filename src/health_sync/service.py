@@ -10,7 +10,8 @@ Layout in the bucket (one JSON object per metric per local day):
                                        plus the imported days; see GoalHistory
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
-without double counting. Sleep and other nightly samples are filed under the night
+without double counting. Samples of one upload that share a key are all kept, the
+second under "<key>||2" and so on. Sleep and other nightly samples are filed under the night
 they ended (a sample ending at 18:00 or later belongs to the next day's night);
 reads regroup sleep into sessions so a session crossing 18:00 counts whole in the
 later night, as the Health app does.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
@@ -108,6 +110,11 @@ _STAGES = ("core", "deep", "rem")
 _STOOD = frozenset({"stood", "ficou em pé", "em pé", "0"})
 
 
+def _first_copy(key: str) -> str:
+    """The key that samples alike in start, end and source share; see HealthService.ingest."""
+    return re.sub(r"\|\|\d+$", "", key)
+
+
 def sleep_stage(value: str) -> str:
     text = value.strip().lower()
     for prefix in ("asleep ", "sono ", "dormindo "):
@@ -164,20 +171,20 @@ def _merge_windows(sample: Sample) -> dict[int, float]:
 
 
 def _readings(metric: Metric, samples: Iterable[Sample]) -> list[Sample] | None:
-    """The readings of a day that merges its sources; None for a day that counts whole.
+    """The readings of a day that adds up one source at a time; None for any other day.
 
     Nothing else decides what a day is, so both sides of a midnight agree on who counts a
     sample that crosses it. A total loaded by day tells neither who recorded it nor when, and
     keeps its day whole. Units nobody can read have no say.
     """
     readable = [x for x in samples if metric.knows(x.unit)]
-    if not metric.merge_sources or any(x.daily_aggregate for x in readable):
+    if metric.kind != "sum" or any(x.daily_aggregate for x in readable):
         return None
     return readable
 
 
 def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
-    """The total of something that two devices record at once, as the Health app counts it.
+    """The total of a day, as the Health app counts it, though two devices may record at once.
 
     In each clock quarter-hour only one source counts: the one with the highest priority
     among those with a sample there. It does not matter whether the samples overlap or which
@@ -316,6 +323,21 @@ def day_stats(metric: Metric, samples: Iterable[Sample]) -> DayStats | None:
         return DayStats(_round(sum(values), metric.integer), samples=len(values))
     average = _equivalent_level(values, items) if metric.equivalent_level else mean(values)
     return DayStats(_round(average), _round(min(values)), _round(max(values)), len(values))
+
+
+def workout_heart(w: Workout, readings: list[Sample]) -> dict[str, float | None] | None:
+    """The average, lowest and highest heart rate of a workout, for every tool that shows it.
+
+    What Health keeps with the workout wins over the readings: it may have merged many minutes
+    of them into one, with their average, and then the peak is no longer there.
+    """
+    if own := w.heart_rate():
+        average, low, high = map(_round, own)
+        return {"average": average, "min": low, "max": high}
+    stats = day_stats(METRICS["heart_rate"], readings)
+    if stats is None:
+        return None
+    return {"average": stats.value, "min": stats.low, "max": stats.high}
 
 
 def stats_out(metric: Metric, stats: DayStats) -> dict[str, Any]:
@@ -478,7 +500,9 @@ class HealthService:
 
         With `run`, the first and last start of an unbroken upload, stored items that start
         strictly between them and are not in `items` go away: the iPhone replaced or
-        deleted them. The ends stay, since a search may stop among equal starts.
+        deleted them. The ends stay, since a search may stop among equal starts. So where the
+        upload has fewer samples of one key than are left here, it was cut between them and
+        cannot tell which it brought: the stored ones stay as they are.
         """
         current: dict[str, dict[str, Any]] = await self._get(key) or {}
         kept = current
@@ -489,6 +513,8 @@ class HealthService:
                 for k, v in current.items()
                 if k in items or not first < datetime.fromisoformat(v["start"]) < last
             }
+        cut = {_first_copy(k) for k in kept.keys() - items.keys()}
+        items = {k: v for k, v in items.items() if _first_copy(k) not in cut}
         merged = {**kept, **items}
         # Also when nothing changed: the upload that stored this may have died before it could
         # save the status, and sending it again must put that right.
@@ -566,11 +592,16 @@ class HealthService:
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
         now = datetime.now(self._tz)
         files: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        copies: Counter[tuple[str, str]] = Counter()
         for sample in payload.samples:
             day = self._day_of(sample.type, sample.start, sample.end)
-            files[f"samples/{sample.type}/{day}.json"][sample.key()] = sample.model_dump(
-                mode="json"
-            )
+            # A search brings each sample once, so two with the same key are two samples: the
+            # Watch sometimes records a walk twice, and HealthKit counts both.
+            key = sample.key()
+            copies[sample.type, key] += 1
+            if (n := copies[sample.type, key]) > 1:
+                key = f"{key}||{n}"
+            files[f"samples/{sample.type}/{day}.json"][key] = sample.model_dump(mode="json")
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()
             files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
@@ -712,7 +743,7 @@ class HealthService:
             day
             for day in span
             if day in on_file
-            or (metric.merge_sources and day > date.min and day - timedelta(days=1) in on_file)
+            or (metric.kind == "sum" and day > date.min and day - timedelta(days=1) in on_file)
         ]
         stats = await _gather(self._stats(metric, day) for day in days)
         return {day: x for day, x in zip(days, stats, strict=True) if x is not None}
@@ -725,10 +756,10 @@ class HealthService:
         edges of the range are seen whole.
         """
         days = _date_range(first - timedelta(days=1), last + timedelta(days=1), limit=None)
-        unique: dict[str, Sample] = {}
+        unique: dict[tuple[str, float | str], Sample] = {}
         for samples in await _gather(self._samples("sleep", day) for day in days):
             for sample in samples:
-                unique[sample.key()] = sample
+                unique[sample.key(), sample.value] = sample
         nights: dict[date, list[Sample]] = defaultdict(list)
         for session in sleep_sessions(unique.values()):
             night = night_of(max(x.end for x in session), self._tz)
@@ -739,7 +770,28 @@ class HealthService:
     def _local(self, moment: datetime) -> str:
         return moment.astimezone(self._tz).isoformat()
 
-    def _workout_out(self, w: Workout) -> dict[str, Any]:
+    async def _workout_readings(self, w: Workout) -> list[Sample]:
+        """The heart rate readings that start during a workout, in time order."""
+        days = _date_range(
+            w.start.astimezone(self._tz).date(), w.end.astimezone(self._tz).date(), limit=None
+        )
+        per_day = await _gather(self._samples("heart_rate", day) for day in days)
+        return sorted(
+            (
+                x
+                for day in per_day
+                for x in day
+                if w.start <= x.start <= w.end and METRICS["heart_rate"].knows(x.unit)
+            ),
+            key=lambda x: x.start,
+        )
+
+    async def _workout_out(
+        self, w: Workout, readings: list[Sample] | None = None
+    ) -> dict[str, Any]:
+        """A workout as the tools show it. Its readings are only fetched if they are needed."""
+        if readings is None:
+            readings = [] if w.heart_rate() else await self._workout_readings(w)
         return {
             "activity": w.activity,
             "start": self._local(w.start),
@@ -748,6 +800,7 @@ class HealthService:
             "energy_kcal": w.energy_kcal,
             "distance_km": w.distance_km,
             "source": w.source,
+            "heart_rate": workout_heart(w, readings),
         }
 
     async def daily_summary(self, day: date) -> dict[str, Any]:
@@ -773,7 +826,7 @@ class HealthService:
             "resting_hr_bpm": value("resting_hr"),
             "hrv_sdnn_ms": value("hrv"),
             "sleep": summarize_sleep(nights.get(day, []), self._tz),
-            "workouts": [self._workout_out(w) for w in await self._workouts(day)],
+            "workouts": await _gather(self._workout_out(w) for w in await self._workouts(day)),
             "metrics": metrics,
             **({"goals": goals} if goals else {}),
         }
@@ -792,38 +845,27 @@ class HealthService:
         return [w for found in await _gather(self._workouts(day) for day in days) for w in found]
 
     async def workouts(self, start: date, end: date) -> list[dict[str, Any]]:
-        return [self._workout_out(w) for w in await self._workouts_between(_date_range(start, end))]
+        workouts = await self._workouts_between(_date_range(start, end))
+        return await _gather(self._workout_out(w) for w in workouts)
 
     async def workout_heart_rate(self, start: date, end: date) -> list[dict[str, Any]]:
         workouts = await self._workouts_between(_date_range(start, end, limit=MAX_SAMPLE_DAYS))
         return await _gather(self._workout_heart_rate(w) for w in workouts)
 
     async def _workout_heart_rate(self, w: Workout) -> dict[str, Any]:
-        days = _date_range(
-            w.start.astimezone(self._tz).date(), w.end.astimezone(self._tz).date(), limit=None
-        )
-        per_day = await _gather(self._samples("heart_rate", day) for day in days)
-        readings = sorted(
-            (x for day in per_day for x in day if w.start <= x.start <= w.end),
-            key=lambda x: x.start,
-        )
-        metric = METRICS["heart_rate"]
-        readings = [x for x in readings if metric.knows(x.unit)]
-        stats = day_stats(metric, readings)
-        out = {**self._workout_out(w), "heart_rate": None}
-        if stats is None:
+        readings = await self._workout_readings(w)
+        out = await self._workout_out(w, readings)
+        if out["heart_rate"] is None:
             return out
+        metric = METRICS["heart_rate"]
         minutes = (w.end - w.start).total_seconds() / 60
         step = max(1, math.ceil(minutes / MAX_HR_POINTS))  # minutes per point
         points: dict[int, list[float]] = defaultdict(list)
         for x in readings:
             minute = int((x.start - w.start).total_seconds() // 60)
             points[minute // step * step].append(metric.convert(float(x.value), x.unit))
-        out["heart_rate"] = {
-            "average": stats.value,
-            "min": stats.low,
-            "max": stats.high,
-            "readings": stats.samples,
+        out["heart_rate"] |= {
+            "readings": len(readings),
             "minutes_per_point": step,
             "series": [{"minute": m, "bpm": _round(mean(v))} for m, v in sorted(points.items())],
         }

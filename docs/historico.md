@@ -34,7 +34,7 @@ O que só vem por aqui não chega sozinho: para dados novos, repita os passos co
 
 ## O que acontece com o que já está no servidor
 
-- **Nada duplica.** O servidor reconhece uma amostra pelo início, pelo fim e pela origem, e o importador manda os três como o atalho manda. Repetir a importação não muda nada.
+- **Nada duplica.** O servidor reconhece uma amostra pelo início, pelo fim e pela origem, e o importador manda os três como o atalho manda. Repetir a importação não muda nada. Se o Saúde tem duas amostras iguais, porque o aparelho gravou a mesma caminhada duas vezes, vão as duas, e as duas contam.
 - **O dia da exportação fica para o atalho.** Ele ainda não tinha acabado quando o arquivo foi gerado, e o Watch entrega algumas amostras ao iPhone com minutos de atraso: importar esse dia apagaria as que o atalho já mandou e o arquivo não tem. Use `--until` para incluí-lo mesmo assim. Treinos, metas e batimento a batimento desse dia vão, porque o atalho não os envia.
 - **O que o Saúde não tem mais sai.** De cada tipo, o servidor apaga o que guardou entre a primeira e a última amostra enviadas e que não está no arquivo. Por isso, **use sempre uma exportação nova**: uma antiga apagaria o que entrou no Saúde depois dela com data anterior, como um peso anotado com atraso.
 - **Os totais diários antigos de passos e VFC dão lugar às amostras,** menos no primeiro dia da importação: ali o servidor não tem como saber se a manhã veio e mantém o total. Se já existe histórico em totais diários, comece na véspera do primeiro dia dele: com totais a partir de 10 de março, use `--since` com 9 de março.
@@ -42,7 +42,7 @@ O que só vem por aqui não chega sozinho: para dados novos, repita os passos co
 
 ## Treinos e metas
 
-- **Treinos:** atividade, início, fim, duração sem as pausas, energia ativa e distância. A atividade vai com o nome em inglês da Apple, como `Traditional Strength Training`. A FC de cada treino sai das leituras de `heart_rate` no horário dele.
+- **Treinos:** atividade, início, fim, duração sem as pausas, energia ativa e distância. A atividade vai com o nome em inglês da Apple, como `Traditional Strength Training`. A FC média, mínima e máxima vão com o treino, como o Saúde as guarda. Em treino sem elas, saem das leituras de `heart_rate` no horário dele, de onde vem sempre a série de `get_workout_heart_rate`. Para completar treinos enviados antes disso, importe de novo com `--types workouts`.
 - **Metas:** cada dia recebe as metas que tinha. Se o arquivo terminou há no máximo dois dias, as mais novas passam a valer também de hoje em diante. Num arquivo mais antigo, elas podem ter mudado, e só os dias dele recebem meta. Se a meta mudar no app, importe outra vez.
 
 ## Batimento a batimento

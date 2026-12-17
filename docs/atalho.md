@@ -123,7 +123,7 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 
 ### Treinos em colunas
 
-O servidor também aceita `workout_start`, `workout_end` (datas com fuso) e `workout_activity`. Cada linha representa um treino. As colunas opcionais são `workout_duration` (por exemplo, `1 h 5 min`), `workout_energy` (kcal), `workout_distance` (km) e `workout_source`. Mantenha uma linha vazia quando faltar um valor. Sem duração, vale o intervalo entre início e fim.
+O servidor também aceita `workout_start`, `workout_end` (datas com fuso) e `workout_activity`. Cada linha representa um treino. As colunas opcionais são `workout_duration` (por exemplo, `1 h 5 min`), `workout_energy` (kcal), `workout_distance` (km), `workout_source` e a FC em bpm, sem a unidade, em `workout_hr_average`, `workout_hr_min` e `workout_hr_max` (as três ou nenhuma). Mantenha uma linha vazia quando faltar um valor. Sem duração, vale o intervalo entre início e fim.
 
 Use `workout_complete=true` só para uma sequência completa por data de início. O servidor remove treinos ausentes estritamente entre o primeiro e o último início. Um envio vazio preserva tudo. A lista `workouts`, com um objeto por treino, continua válida.
 
