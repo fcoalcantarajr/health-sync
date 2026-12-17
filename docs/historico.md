@@ -1,6 +1,6 @@
 # Histórico pela exportação do app Saúde
 
-O atalho traz só as amostras mais novas de cada tipo, e cinco tipos ele nem consegue ler: `daylight_min`, `breathing_disturbances`, `sound_reduction`, `noise_events` e `physical_effort`. Treinos, metas dos anéis e batimento a batimento, muito menos. A exportação do próprio app Saúde tem tudo, de todos os anos. Um comando no Mac lê esse arquivo e envia ao servidor.
+O atalho traz só as amostras mais novas de cada tipo, e sete tipos ele nem consegue ler: `daylight_min`, `breathing_disturbances`, `sound_reduction`, `noise_events`, `physical_effort`, `hypertension_events` e `ecg`. Treinos, metas dos anéis e batimento a batimento, muito menos. A exportação do próprio app Saúde tem tudo, de todos os anos. Um comando no Mac lê esse arquivo e envia ao servidor.
 
 ## Passo a passo
 
@@ -68,4 +68,6 @@ O importador manda também `"heartbeats_complete": "true"`: como nos outros tipo
 
 ## O que não vai
 
-Eletrocardiogramas, rotas de treino e os tipos que o servidor não conhece. O `--dry-run` lista esses tipos.
+- **O traçado do eletrocardiograma.** Vão só a data e o resultado de cada um, com as palavras do iPhone, e `get_samples` de `ecg` os mostra. Na exportação, cada eletrocardiograma é um arquivo à parte, com o nome e a data de nascimento no começo: eles não são enviados nem aparecem em mensagens de erro. O importador entende o arquivo de um iPhone em português ou em inglês.
+- **As rotas de treino.**
+- **Os tipos que o servidor não conhece.** O `--dry-run` lista quais são.

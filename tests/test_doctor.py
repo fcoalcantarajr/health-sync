@@ -350,7 +350,7 @@ def test_a_reference_that_cannot_be_trusted_proves_nothing(tmp_path, broken) -> 
 
 
 def export_file(path: Path) -> Path:
-    from test_apple_export import document, record
+    from test_apple_export import document, ecg, record
 
     records = [
         record("steps", "14 08:00:00", "500", "count", "14 08:10:00"),
@@ -359,14 +359,17 @@ def export_file(path: Path) -> Path:
     ]
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("apple_health_export/export.xml", document(*records).getvalue())
+        archive.writestr("apple_health_export/electrocardiograms/ecg_2026-12-14.csv", ecg(14))
     return path
 
 
 def test_an_export_proves_the_days_before_it(tmp_path) -> None:
     path = export_file(tmp_path / "export.zip")
     server = {"2026-12-14": 500, "2026-12-19": 700, "2026-12-20": 900}
-    found = by_item(examine(answering(overview({}), steps=server), now=NOW, export=path))
+    ask = answering(overview({}), steps=server, ecg={"2026-12-14": 1})
+    found = by_item(examine(ask, now=NOW, export=path))
     assert found["Paridade: steps"].state == "ok"
+    assert found["Paridade: ecg"].state == "ok"
     assert "pela mesma regra do servidor" in found["Paridade: steps"].evidence
     assert found["Paridade: weight"].state == "inconclusivo"
     short = by_item(examine(answering(overview({}), steps=server), now=NOW, export=path, window=2))

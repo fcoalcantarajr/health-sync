@@ -95,6 +95,7 @@ def test_every_type_has_one_identifier() -> None:
     assert len(set(IDENTIFIERS.values())) == len(METRICS)
     for key, identifier in IDENTIFIERS.items():
         prefix = "HKQuantity" if METRICS[key].numeric else "HKCategory"
+        prefix = "HKData" if key == "ecg" else prefix
         assert identifier.startswith(f"{prefix}TypeIdentifier"), key
 
 
@@ -153,9 +154,10 @@ def test_the_other_categories() -> None:
         record("stand_hours", "14 09:00:00", "HKCategoryValueAppleStandHourIdle"),
         record("mindful_min", "14 08:00:00", end="14 08:10:00"),
         record("high_hr_events", "14 08:00:00", "HKCategoryValueNotApplicable"),
+        record("hypertension_events", "14 08:00:00", "HKCategoryValueNotApplicable"),
     )
     assert [stood(x["value"]) for x in sent(export, "stand_hours")] == [True, False]
-    for kind in ("mindful_min", "high_hr_events"):
+    for kind in ("mindful_min", "high_hr_events", "hypertension_events"):
         (sample,) = sent(export, kind)
         assert (sample["value"], sample["source"]) == ("", None)
 
@@ -588,6 +590,102 @@ async def test_old_daily_totals_give_way_to_the_samples(service: HealthService, 
     assert [x["value"] for x in trend["series"]] == [1000, 20, 20, 20, 20]
 
 
+# ---- ECGs, which are files of their own --------------------------------------------
+
+ECG = """Nome,Fulano de Tal
+Nascimento,"1 de jan. de 1990"
+Data do Registro,{start}
+Classificação,{result}
+Sintomas,
+Versão do Software,2.0
+Dispositivo,"Watch0,0"
+Taxa de Amostragem,512 hertz
+
+
+Sensor,I
+Unidade,µV
+
+-10,5
+12,25
+"""
+IN_ENGLISH = {
+    "Nome": "Name",
+    "Nascimento": "Date of Birth",
+    "Data do Registro": "Recorded Date",
+    "Classificação": "Classification",
+}
+
+
+def ecgs(*texts: str, **options: Any) -> Export:
+    """What an export with these ECG files gives. The records come from 20 December."""
+    export, file = export_of(**options), BytesIO()
+    with zipfile.ZipFile(file, "w") as z:
+        z.writestr("apple_health_export/workout-routes/route.gpx", "x")
+        for i, text in enumerate(texts):
+            z.writestr(f"apple_health_export/electrocardiograms/ecg_{i}.csv", text)
+    with zipfile.ZipFile(file) as z:
+        export.read_ecgs(z)
+    return export
+
+
+def ecg(day: int, result: str = "Ritmo Sinusal") -> str:
+    return ECG.format(start=f"2026-12-{day} 08:00:00 -0300", result=result)
+
+
+async def test_an_ecg_goes_with_its_date_and_result_and_nothing_else(
+    service: HealthService,
+) -> None:
+    export = ecgs(ecg(14), ecg(14, '"Inconclusivo, sinal fraco"').replace("08:00", "09:00"))
+    assert sent(export, "ecg")[0] == {
+        "type": "ecg",
+        "start": "2026-12-14T08:00:00-03:00",
+        "end": "2026-12-14T08:00:00-03:00",
+        "value": "Ritmo Sinusal",
+        "unit": None,
+        "source": None,
+    }
+    everything = b"".join(body for _, body in bodies(export)).decode()
+    for private in ("Fulano", "1990", "Watch0", "12,25"):
+        assert private not in everything
+
+    await load(service, export)
+    day = date(2026, 12, 14)
+    found = await service.samples("ecg", day, day)
+    assert [x["value"] for x in found["samples"]] == ["Ritmo Sinusal", "Inconclusivo, sinal fraco"]
+    assert (await service.trend("ecg", day, 1))["series"][0]["value"] == 2
+
+
+def test_an_ecg_of_an_iphone_in_english() -> None:
+    text = "\ufeff" + ecg(14, "Sinus Rhythm").replace("\n", "\r\n")
+    for ours, theirs in IN_ENGLISH.items():
+        text = text.replace(ours, theirs)
+    assert [x["value"] for x in sent(ecgs(text), "ecg")] == ["Sinus Rhythm"]
+
+
+def test_ecgs_keep_to_the_days_and_types_asked_for() -> None:
+    # 20 December is the day of the export, and only the export sends them.
+    files = [ecg(12), ecg(14), ecg(20)]
+    assert [x["start"][8:10] for x in sent(ecgs(*files), "ecg")] == ["12", "14", "20"]
+    some = ecgs(*files, since=date(2026, 12, 13), until=date(2026, 12, 14))
+    assert [x["start"][8:10] for x in sent(some, "ecg")] == ["14"]
+    assert ecgs("not even read", types=["steps"]).kinds() == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ecg(14).replace("Classificação", "Klassifikation"),
+        ecg(14).replace("Data do Registro", "Aufnahmedatum"),
+        ecg(14, ""),
+        ecg(14).replace("2026-12-14 08", "Fulano"),
+    ],
+)
+def test_an_ecg_it_cannot_read_stops_without_quoting_the_file(text: str) -> None:
+    with pytest.raises(ValueError, match="no date and result") as stopped:
+        ecgs(text)
+    assert "Fulano" not in str(stopped.value)
+
+
 # ---- the command -----------------------------------------------------------------
 
 
@@ -611,6 +709,7 @@ def archive(tmp_path: Path) -> Path:
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("apple_health_export/exportar_cda.xml", "<ClinicalDocument/>")
         z.writestr("apple_health_export/exportar.xml", content.getvalue())
+        z.writestr("apple_health_export/electrocardiograms/ecg_2026-12-14.csv", ecg(14))
     return path
 
 
@@ -651,6 +750,7 @@ def test_dry_run_shows_what_there_is_and_sends_nothing(
         "steps 2 2026-12-12 to 2026-12-14 count",
         "hrv 1 2026-12-14 to 2026-12-14 ms",
         "weight 1 2026-12-14 to 2026-12-14 arroba (unknown to the server)",
+        "ecg 1 2026-12-14 to 2026-12-14 -",
         "heartbeats 1 2026-12-14 to 2026-12-14 3 beats",
         "workouts 1 2026-12-13 to 2026-12-13 -",
         "goals 2 2026-12-12 to 2026-12-13 1 changes",

@@ -71,6 +71,8 @@ IDENTIFIERS = {
     # Documented as ...EnvironmentalAudioExposureEvent; the text kept the older name.
     "noise_events": "HKCategoryTypeIdentifierAudioExposureEvent",
     "high_hr_events": "HKCategoryTypeIdentifierHighHeartRateEvent",
+    "hypertension_events": "HKCategoryTypeIdentifierHypertensionEvent",
+    "ecg": "HKDataTypeIdentifierElectrocardiogram",  # in files of its own: see read_ecgs
     "walking_steadiness": "HKQuantityTypeIdentifierAppleWalkingSteadiness",
     "walking_asymmetry": "HKQuantityTypeIdentifierWalkingAsymmetryPercentage",
     "double_support": "HKQuantityTypeIdentifierWalkingDoubleSupportPercentage",
@@ -104,6 +106,9 @@ GOALS = {
     "goal_exercise_min": "appleExerciseTimeGoal",
     "goal_stand_hours": "appleStandHoursGoal",
 }
+# What an ECG file calls the two lines that go, on an iPhone in Portuguese and in English.
+ECG_START = ("Data do Registro", "Recorded Date")
+ECG_RESULT = ("Classificação", "Classification")
 EVERYTHING = (*METRICS, "heartbeats", "workouts", "goals")
 
 _DOCTYPE = re.compile(rb"<!DOCTYPE[^\[>]*(?:\[.*?\]\s*)?>", re.DOTALL)
@@ -248,6 +253,34 @@ class Export:
                 # Heartbeats, workouts and goals go on: nothing else sends them.
                 exported = self._local(_timestamp(element.get("value", "")))
                 self._samples_high = self._midnight(exported.date())
+
+    def read_ecgs(self, archive: zipfile.ZipFile) -> None:
+        """When each ECG was taken and its result. The waveform stays in the file.
+
+        So do the name and the date of birth, which are in its first lines: no error may
+        quote a line of it.
+        """
+        if "ecg" not in self._types:
+            return
+        for name in archive.namelist():
+            if not re.search(r"(^|/)electrocardiograms/[^/]+\.csv$", name):
+                continue
+            with archive.open(name) as file:
+                head = file.read(4096).decode("utf-8-sig", errors="ignore")
+            lines = unicodedata.normalize("NFC", head).splitlines()
+            pairs = (line.partition(",") for line in lines)
+            fields = {label.strip(): value.strip(' "') for label, _, value in pairs}
+            found = [next(filter(None, map(fields.get, x)), "") for x in (ECG_START, ECG_RESULT)]
+            try:
+                start, result = _timestamp(found[0]), found[1]
+            except ValueError:
+                result = ""
+            if not result:
+                raise ValueError(f"no date and result where expected in {name}")
+            # Like the workouts, it goes even on the day of the export: nothing else sends it.
+            if self._low <= start < self._high:
+                row = _ROW.pack(start, start, self._text(""), self._text(result), self._text(""))
+                self._rows["ecg"].append(row)
 
     def _workout(self, element: ElementTree.Element) -> None:
         start, end = (_timestamp(element.get(x, "")) for x in ("startDate", "endDate"))
@@ -523,6 +556,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     try:
         with zipfile.ZipFile(args.zip.expanduser()) as archive, open_xml(archive) as xml:
             export.read(xml)
+            export.read_ecgs(archive)
     except (OSError, ValueError, zipfile.BadZipFile, ElementTree.ParseError) as error:
         parser.error(f"cannot read {args.zip}: {error}")
     for line in export.describe():
