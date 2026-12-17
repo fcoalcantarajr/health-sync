@@ -32,7 +32,7 @@ Se a conexão cair no meio, rode o mesmo comando de novo.
 
 ## O que acontece com o que já está no servidor
 
-- **Nada duplica.** O servidor reconhece uma amostra pelo início, pelo fim e pela origem, e o importador manda os três como o atalho manda. Repetir a importação não muda nada.
+- **Nada duplica.** O servidor reconhece uma amostra pelo início, pelo fim e pela origem, e o importador manda os três como o atalho manda. Repetir a importação não muda nada. Se o Saúde tem duas amostras iguais, porque o aparelho gravou a mesma caminhada duas vezes, vão as duas, e as duas contam.
 - **O dia da exportação fica para o atalho.** Ele ainda não tinha acabado quando o arquivo foi gerado, e o Watch entrega algumas amostras ao iPhone com minutos de atraso: importar esse dia apagaria as que o atalho já mandou e o arquivo não tem. Use `--until` para incluí-lo mesmo assim. Treinos, metas e batimento a batimento desse dia vão, porque o atalho não os envia.
 - **O que o Saúde não tem mais sai.** De cada tipo, o servidor apaga o que guardou entre a primeira e a última amostra enviadas e que não está no arquivo. Por isso, **use sempre uma exportação nova**: uma antiga apagaria o que entrou no Saúde depois dela com data anterior, como um peso anotado com atraso.
 - **Os totais diários antigos de passos e VFC dão lugar às amostras,** menos no primeiro dia da importação: ali o servidor não tem como saber se a manhã veio e mantém o total. Se já existe histórico em totais diários, comece na véspera do primeiro dia dele: com totais a partir de 10 de março, use `--since` com 9 de março.

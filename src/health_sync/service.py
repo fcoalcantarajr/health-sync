@@ -10,7 +10,8 @@ Layout in the bucket (one JSON object per metric per local day):
                                        plus the imported days; see GoalHistory
 
 Samples are upserted by key, so the Shortcut can resend overlapping windows
-without double counting. Sleep and other nightly samples are filed under the night
+without double counting. Samples of one upload that share a key are all kept, the
+second under "<key>||2" and so on. Sleep and other nightly samples are filed under the night
 they ended (a sample ending at 18:00 or later belongs to the next day's night);
 reads regroup sleep into sessions so a session crossing 18:00 counts whole in the
 later night, as the Health app does.
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Iterable
 from dataclasses import dataclass
@@ -108,6 +110,11 @@ _STAGES = ("core", "deep", "rem")
 _STOOD = frozenset({"stood", "ficou em pé", "em pé", "0"})
 
 
+def _first_copy(key: str) -> str:
+    """The key that samples alike in start, end and source share; see HealthService.ingest."""
+    return re.sub(r"\|\|\d+$", "", key)
+
+
 def sleep_stage(value: str) -> str:
     text = value.strip().lower()
     for prefix in ("asleep ", "sono ", "dormindo "):
@@ -164,20 +171,20 @@ def _merge_windows(sample: Sample) -> dict[int, float]:
 
 
 def _readings(metric: Metric, samples: Iterable[Sample]) -> list[Sample] | None:
-    """The readings of a day that merges its sources; None for a day that counts whole.
+    """The readings of a day that adds up one source at a time; None for any other day.
 
     Nothing else decides what a day is, so both sides of a midnight agree on who counts a
     sample that crosses it. A total loaded by day tells neither who recorded it nor when, and
     keeps its day whole. Units nobody can read have no say.
     """
     readable = [x for x in samples if metric.knows(x.unit)]
-    if not metric.merge_sources or any(x.daily_aggregate for x in readable):
+    if metric.kind != "sum" or any(x.daily_aggregate for x in readable):
         return None
     return readable
 
 
 def merged_sum(metric: Metric, samples: Iterable[Sample]) -> float:
-    """The total of something that two devices record at once, as the Health app counts it.
+    """The total of a day, as the Health app counts it, though two devices may record at once.
 
     In each clock quarter-hour only one source counts: the one with the highest priority
     among those with a sample there. It does not matter whether the samples overlap or which
@@ -493,7 +500,9 @@ class HealthService:
 
         With `run`, the first and last start of an unbroken upload, stored items that start
         strictly between them and are not in `items` go away: the iPhone replaced or
-        deleted them. The ends stay, since a search may stop among equal starts.
+        deleted them. The ends stay, since a search may stop among equal starts. So where the
+        upload has fewer samples of one key than are left here, it was cut between them and
+        cannot tell which it brought: the stored ones stay as they are.
         """
         current: dict[str, dict[str, Any]] = await self._get(key) or {}
         kept = current
@@ -504,6 +513,8 @@ class HealthService:
                 for k, v in current.items()
                 if k in items or not first < datetime.fromisoformat(v["start"]) < last
             }
+        cut = {_first_copy(k) for k in kept.keys() - items.keys()}
+        items = {k: v for k, v in items.items() if _first_copy(k) not in cut}
         merged = {**kept, **items}
         # Also when nothing changed: the upload that stored this may have died before it could
         # save the status, and sending it again must put that right.
@@ -581,11 +592,16 @@ class HealthService:
     async def ingest(self, payload: IngestPayload) -> dict[str, int]:
         now = datetime.now(self._tz)
         files: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+        copies: Counter[tuple[str, str]] = Counter()
         for sample in payload.samples:
             day = self._day_of(sample.type, sample.start, sample.end)
-            files[f"samples/{sample.type}/{day}.json"][sample.key()] = sample.model_dump(
-                mode="json"
-            )
+            # A search brings each sample once, so two with the same key are two samples: the
+            # Watch sometimes records a walk twice, and HealthKit counts both.
+            key = sample.key()
+            copies[sample.type, key] += 1
+            if (n := copies[sample.type, key]) > 1:
+                key = f"{key}||{n}"
+            files[f"samples/{sample.type}/{day}.json"][key] = sample.model_dump(mode="json")
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()
             files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
@@ -727,7 +743,7 @@ class HealthService:
             day
             for day in span
             if day in on_file
-            or (metric.merge_sources and day > date.min and day - timedelta(days=1) in on_file)
+            or (metric.kind == "sum" and day > date.min and day - timedelta(days=1) in on_file)
         ]
         stats = await _gather(self._stats(metric, day) for day in days)
         return {day: x for day, x in zip(days, stats, strict=True) if x is not None}
@@ -740,10 +756,10 @@ class HealthService:
         edges of the range are seen whole.
         """
         days = _date_range(first - timedelta(days=1), last + timedelta(days=1), limit=None)
-        unique: dict[str, Sample] = {}
+        unique: dict[tuple[str, float | str], Sample] = {}
         for samples in await _gather(self._samples("sleep", day) for day in days):
             for sample in samples:
-                unique[sample.key()] = sample
+                unique[sample.key(), sample.value] = sample
         nights: dict[date, list[Sample]] = defaultdict(list)
         for session in sleep_sessions(unique.values()):
             night = night_of(max(x.end for x in session), self._tz)

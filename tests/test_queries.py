@@ -254,7 +254,8 @@ async def test_overview_shows_the_shortcut_that_last_told_its_version(
         ("env_audio", [(8, 5000, None, 1)], (5000.0, 5000.0, 5000.0)),
         # the other readings keep the plain average, however long each one lasted
         ("heart_rate", [(8, 60, None, 1), (9, 100, None, 59)], (80.0, 60.0, 100.0)),
-        ("sound_reduction", [(8, 10, None, 59), (9, 30, None, 1)], (20.0, 10.0, 30.0)),
+        # a minute at 30 dB among 59 at 10 dB: 14.2 by energy, as HealthKit does, and not 20
+        ("sound_reduction", [(8, 10, None, 59), (9, 30, None, 1)], (14.2, 10.0, 30.0)),
         ("high_hr_events", [(8, "", None, 1), (9, "", None, 1)], (2.0, None, None)),
         ("mindful_min", [(8, "", None, 10), (8, "", None, 15)], (15.0, None, None)),
         ("stand_hours", [(8, "Stood", None, 60), (9, "Idle", None, 60)], (1.0, None, None)),
@@ -276,7 +277,7 @@ def test_day_stats(
 
 
 @pytest.mark.parametrize("minutes", [60, 0])  # 0: readings without a duration
-@pytest.mark.parametrize("kind", ["env_audio", "headphone_audio"])
+@pytest.mark.parametrize("kind", ["env_audio", "sound_reduction", "headphone_audio"])
 async def test_day_of_sound_averages_energy_not_decibels(
     service: HealthService, kind: str, minutes: float
 ) -> None:
@@ -529,7 +530,7 @@ async def test_trend_of_daily_lows_and_highs(service: HealthService) -> None:
         await service.trend("steps", date(2026, 12, 14), 7, "min")
 
 
-@pytest.mark.parametrize("kind", ["env_audio", "headphone_audio"])
+@pytest.mark.parametrize("kind", ["env_audio", "sound_reduction", "headphone_audio"])
 async def test_trend_and_latest_of_sound(service: HealthService, kind: str) -> None:
     await upload(
         service,
