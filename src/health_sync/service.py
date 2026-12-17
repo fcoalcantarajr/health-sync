@@ -23,7 +23,7 @@ import asyncio
 import math
 import re
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Iterable
+from collections.abc import Awaitable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from statistics import fmean, mean
@@ -684,11 +684,20 @@ class HealthService:
     async def minutes_since_full_sync(self) -> float | None:
         status = await self._get("meta/status.json") or {}
         last = status.get("last_full_sync_at")
-        if last is None:
-            return None
-        return round(
-            (datetime.now(self._tz) - datetime.fromisoformat(last)).total_seconds() / 60, 1
-        )
+        return None if last is None else round(self._minutes_since(last), 1)
+
+    async def groups_received(self, groups: Sequence[Collection[str]], within: float) -> list[int]:
+        """The groups of types, counted from 1, that arrived whole in the last `within` minutes."""
+        status = await self._get("meta/status.json") or {}
+        fresh = {
+            kind
+            for kind, last in (status.get("by_type") or {}).items()
+            if self._minutes_since(last["at"]) < within
+        }
+        return [n for n, group in enumerate(groups, 1) if group and fresh.issuperset(group)]
+
+    def _minutes_since(self, at: str) -> float:
+        return (datetime.now(self._tz) - datetime.fromisoformat(at)).total_seconds() / 60
 
     # ---- read side --------------------------------------------------------
 

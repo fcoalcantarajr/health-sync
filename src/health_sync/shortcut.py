@@ -30,7 +30,7 @@ from health_sync.metrics import METRICS
 
 NAME = "Health Sync"
 KEY_NAME = "Health Sync chave"  # "Health Sync" finds it by this name
-VERSION = "9"  # shown by get_health_overview: raise it with every change the iPhone must get
+VERSION = "10"  # shown by get_health_overview: raise it with every change the iPhone must get
 SKIP_FILE = Path(__file__).resolve().parents[2] / "local" / "skip-types.txt"
 RECENT_MINUTES = 60  # skip a run started by the automation this soon after a full sync
 ISO = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
@@ -410,7 +410,11 @@ def build(
     groups: tuple[dict[str, tuple[int, int]], ...] = GROUPS,
 ) -> Shortcut:
     """The sync shortcut, without the types in `skip`. `columns` and `groups` are for tests."""
-    if not any(key not in skip for group in groups for key in group):
+    selected = [
+        {key: search for key, search in group.items() if key not in skip} for group in groups
+    ]
+    sends = [group for group in selected if group]
+    if not sends:
         raise ValueError("select at least one health type")
     s = Shortcut(name, takes_input=True)
     s.comment(
@@ -426,13 +430,17 @@ def build(
     s.stop()
     missing()
     # An automation that passes "auto" skips a run soon after a full sync: opening an app
-    # many times an hour should not resend everything. A run by hand always goes ahead.
+    # many times an hour should not resend everything. If the last run was cut short, the
+    # answer numbers the uploads that did arrive, and this one sends the others. A run by
+    # hand always sends them all.
+    s.set_variable("Recebidos", s.text("-"))
     automatic = s.when(s.text(SHORTCUT_INPUT), 99, "auto")
-    recent = s.when(
-        s.request("GET", [base, f"/ingest/recent?minutes={RECENT_MINUTES}"], key), 99, "recent"
-    )
+    asked = "".join(f"&group={','.join(group)}" for group in sends)
+    answer = s.request("GET", [base, f"/ingest/recent?minutes={RECENT_MINUTES}{asked}"], key)
+    recent = s.when(answer, 99, "recent")
     s.stop()
     recent()
+    received = s.set_variable("Recebidos", answer)
     automatic()
 
     def upload(fields: dict[str, dict[str, Any]], what: str) -> None:
@@ -441,16 +449,15 @@ def build(
         s.append_to_variable("Falhas", s.text(what))
         refused()
 
-    for group in groups:
-        sent = {metric: search for metric, search in group.items() if metric not in skip}
-        if not sent:
-            continue
+    for number, group in enumerate(sends, 1):
+        pending = s.when(received, 999, f"[{number}]")
         fields: dict[str, dict[str, Any]] = {}
-        for metric, (days, limit) in sent.items():
+        for metric, (days, limit) in group.items():
             fields |= columns(s, metric, days, limit)
-        upload(fields, ", ".join(sent))
+        upload(fields, ", ".join(group))
+        pending()
 
-    # Only a complete run counts as a full sync, so a partial one is tried again next time.
+    # Only when nothing is missing is it a full sync; otherwise the next run sends the rest.
     complete = s.unless(variable("Falhas"), 100)
     upload(
         {"sync_finished": text_of("true"), "shortcut_version": text_of(VERSION)},
