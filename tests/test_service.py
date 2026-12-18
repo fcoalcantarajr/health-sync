@@ -178,7 +178,13 @@ async def test_ingest_is_idempotent_and_aggregates(service: HealthService) -> No
     )
     first = await service.ingest(payload)
     await service.ingest(payload)  # resend: must not double count
-    assert first == {"samples": 5, "workouts": 1, "objects_written": 5, "stale_removed": 0}
+    assert first == {
+        "samples": 5,
+        "workouts": 1,
+        "windows": 0,
+        "objects_written": 5,
+        "stale_removed": 0,
+    }
 
     day = await service.daily_summary(date(2026, 12, 14))
     assert day["steps"] == 8432

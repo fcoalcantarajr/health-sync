@@ -31,7 +31,7 @@ from health_sync.models import WORKOUT, WORKOUT_ROW_FIELDS
 
 NAME = "Health Sync"
 KEY_NAME = "Health Sync chave"  # "Health Sync" finds it by this name
-VERSION = "11"  # shown by get_health_overview: raise it with every change the iPhone must get
+VERSION = "12"  # shown by get_health_overview: raise it with every change the iPhone must get
 SKIP_FILE = Path(__file__).resolve().parents[2] / "local" / "skip-types.txt"
 RECENT_MINUTES = 60  # skip a run started by the automation this soon after a full sync
 ISO = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
@@ -112,6 +112,10 @@ WORKOUT_PROPERTIES = {
 }
 assert tuple(WORKOUT_PROPERTIES) == WORKOUT_ROW_FIELDS, "the fields in the server's order"
 WORKOUTS = "workouts"  # the group's name for /ingest/recent, as get_health_overview counts them
+
+# Circadian windows: a file that another shortcut, one asking a circadian rhythm app, keeps in
+# iCloud Drive > Shortcuts. It goes whole, and the server keeps each line once.
+WINDOWS = "windows"  # the group's name, as for workouts
 
 OBJECT = "\N{OBJECT REPLACEMENT CHARACTER}"
 INPUT_CLASSES = ("WFStringContentItem", "WFAppContentItem", "WFDictionaryContentItem")
@@ -354,6 +358,21 @@ class Shortcut:
         )
         return output_of(uid, "Health Samples")
 
+    def read_file(self, path: str) -> Ref:
+        """The text of a file in iCloud Drive > Shortcuts. A missing one gives no value."""
+        uid = self.add(
+            "documentpicker.open",
+            WFFile={
+                "displayName": "Shortcuts",
+                "fileLocation": {"WFFileLocationType": "Shortcuts", "relativeSubpath": ""},
+                "filename": "Documents",
+            },
+            WFGetFilePath=path,
+            WFFileErrorIfNotFound=False,  # else a missing file stops the whole shortcut
+            WFShowFilePicker=False,
+        )
+        return output_of(self.add("detect.text", WFInput=attach(output_of(uid, "File"))), "Text")
+
     def joined(self, ref: Ref) -> Ref:
         """A list as one text, one item per line."""
         uid = self.add("text.combine", WFTextSeparator="New Lines", text=attach(ref))
@@ -482,10 +501,13 @@ def build(
     columns: Columns = health_columns,
     groups: tuple[dict[str, tuple[int, int]], ...] = GROUPS,
     workouts: bool = False,
+    windows_file: str | None = None,
 ) -> Shortcut:
     """The sync shortcut, without the types in `skip`. `columns` and `groups` are for tests.
 
-    With `workouts`, it also sends the newest workouts, last: it needs the Actions app.
+    With `workouts`, it also sends the newest workouts: it needs the Actions app. With
+    `windows_file`, last, that file of circadian windows in iCloud Drive > Shortcuts, if it is
+    there.
     """
     selected = [
         {key: search for key, search in group.items() if key not in skip} for group in groups
@@ -513,6 +535,7 @@ def build(
     s.set_variable("Recebidos", s.text("-"))
     automatic = s.when(s.text(SHORTCUT_INPUT), 99, "auto")
     names = [list(group) for group in sends] + ([[WORKOUTS]] if workouts else [])
+    names += [[WINDOWS]] if windows_file else []
     asked = "".join(f"&group={','.join(group)}" for group in names)
     answer = s.request("GET", [base, f"/ingest/recent?minutes={RECENT_MINUTES}{asked}"], key)
     recent = s.when(answer, 99, "recent")
@@ -537,6 +560,13 @@ def build(
     if workouts:
         pending = s.when(received, 999, f"[{len(sends) + 1}]")
         upload(workout_rows(s), "treinos (app Actions)")
+        pending()
+    if windows_file:
+        pending = s.when(received, 999, f"[{len(names)}]")
+        found = s.set_variable("Janelas", s.read_file(windows_file))
+        there = s.when(found, 100)
+        upload({f"{WINDOWS}_csv": text_of(found)}, "janelas do ritmo circadiano")
+        there()
         pending()
 
     # Only when nothing is missing is it a full sync; otherwise the next run sends the rest.
@@ -578,6 +608,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="also send the newest workouts: the iPhone needs the free Actions app",
     )
+    parser.add_argument(
+        "--windows-file",
+        metavar="NAME",
+        help="also send this CSV of circadian windows, from iCloud Drive > Shortcuts",
+    )
     args = parser.parse_args(argv)
     skip_file = args.skip_file or (SKIP_FILE if SKIP_FILE.exists() else None)
     try:
@@ -587,8 +622,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     folder = args.out.expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     content = f"without the types in {skip_file}" if skip_file else "every type"
-    print(f"Version {VERSION}, {content}" + (", with workouts" if args.workouts else ""))
-    sync = build(args.url, args.name, skip=skip, workouts=args.workouts)
+    extras = ", with workouts" if args.workouts else ""
+    extras += ", with circadian windows" if args.windows_file else ""
+    print(f"Version {VERSION}, {content}{extras}")
+    sync = build(
+        args.url, args.name, skip=skip, workouts=args.workouts, windows_file=args.windows_file
+    )
     for shortcut in (build_key(), sync):
         print(shortcut.save(folder))
 

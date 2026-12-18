@@ -49,6 +49,7 @@ def test_ingest_auth_and_validation(client: TestClient) -> None:
         "ok": True,
         "samples": 1,
         "workouts": 0,
+        "windows": 0,
         "objects_written": 1,
         "stale_removed": 0,
     }
@@ -172,6 +173,7 @@ def test_mcp_tools(client: TestClient) -> None:
         "get_samples",
         "get_latest",
         "get_heartbeats",
+        "get_circadian_windows",
     }
 
     called = client.post(

@@ -7,6 +7,7 @@ normalise those before anything else sees them.
 
 from __future__ import annotations
 
+import csv
 import re
 from collections import defaultdict
 from collections.abc import Callable, Mapping
@@ -202,6 +203,51 @@ class HeartbeatSeries(BaseModel):
 
     def key(self) -> str:
         return f"{self.start.isoformat()}|{self.end.isoformat()}|{self.source or ''}"
+
+
+class Window(BaseModel):
+    """When a circadian rhythm app says an activity is best to start.
+
+    It is the app's forecast, not something Health measured. The app may change it during
+    the day, so one activity can have several on one day: `collected_at` tells them apart.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    activity: str = Field(min_length=1, max_length=80)
+    start: datetime
+    collected_at: datetime
+
+    @model_validator(mode="after")
+    def _check(self) -> Window:
+        if self.start.tzinfo is None or self.collected_at.tzinfo is None:
+            raise ValueError("start and collected_at must carry a UTC offset")
+        return self
+
+    def key(self) -> str:
+        return f"{self.activity}|{self.start.isoformat()}"
+
+
+# `windows_csv`: the file such an app's shortcut keeps, sent whole. Its first line is this.
+WINDOWS_HEADER = ("collected_at", "activity", "optimal_start")
+
+
+def windows_from_csv(text: str) -> list[dict[str, str]]:
+    """The rows of `windows_csv`, blank lines left out. An error names the line, never what
+    is on it: the file is the person's."""
+    lines = csv.reader(text.lstrip("\ufeff").splitlines())
+    header = next(lines, None)
+    if header is None or tuple(x.strip() for x in header) != WINDOWS_HEADER:
+        raise ValueError(f"windows_csv must start with the line {','.join(WINDOWS_HEADER)}")
+    windows: list[dict[str, str]] = []
+    for number, row in enumerate(lines, 2):
+        if not any(x.strip() for x in row):
+            continue
+        if len(row) != len(WINDOWS_HEADER):
+            raise ValueError(f"windows_csv line {number} has {len(row)} fields, not 3")
+        collected, activity, start = (x.strip() for x in row)
+        windows.append({"collected_at": collected, "activity": activity, "start": start})
+    return windows
 
 
 COLUMN_FIELDS = ("start", "end", "value", "unit", "source")
@@ -456,7 +502,8 @@ class DayGoals(ActivityGoals):
 class IngestPayload(ActivityGoals):
     """Accepts `samples` (one object per sample) and/or flat columns per type.
 
-    The same goes for `workouts` and the `workout_*` columns.
+    The same goes for `workouts` and the `workout_*` columns, and for `windows` and the
+    `windows_csv` text.
 
     `<type>_complete` says the samples of that type are an unbroken run, as any search
     sorted by start date gives: every sample the iPhone has between the first and the last
@@ -469,6 +516,7 @@ class IngestPayload(ActivityGoals):
     samples: list[Sample] = Field(default_factory=list)
     workouts: list[Workout] = Field(default_factory=list)
     heartbeats: list[HeartbeatSeries] = Field(default_factory=list)
+    windows: list[Window] = Field(default_factory=list)
     complete: frozenset[str] = frozenset()
     # Goals of past days. The `goal_*` fields outside the list hold from today on.
     goals: list[DayGoals] = Field(default_factory=list)
@@ -483,7 +531,11 @@ class IngestPayload(ActivityGoals):
         if not isinstance(data, dict):
             return data
         merged = dict(data)
-        columns = {"samples": columns_to_samples(data), "workouts": columns_to_workouts(data)}
+        columns: dict[str, list[Any]] = {
+            "samples": columns_to_samples(data),
+            "workouts": columns_to_workouts(data),
+            "windows": windows_from_csv(str(data["windows_csv"])) if "windows_csv" in data else [],
+        }
         for field, extra in columns.items():
             if extra:
                 given = data.get(field) or []
