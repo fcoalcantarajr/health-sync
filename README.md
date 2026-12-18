@@ -30,7 +30,8 @@ Reenviar os mesmos dados é seguro: cada amostra tem a chave `início|fim|origem
 - `GET /health` — público.
 - `POST /ingest` — `Authorization: Bearer $INGEST_TOKEN`. Corpo até 5 MB. Formato em [docs/atalho.md](docs/atalho.md).
 - `GET /ingest/recent?minutes=60` — mesmo token; responde `recent` se todos os tipos foram enviados há menos de 60 minutos, senão `due`. Serve para um atalho não reenviar tudo a cada vez que a automação dispara. Com um `group=steps,distance` por envio que o atalho faz, o `due` traz também o número dos que já chegaram inteiros nesse prazo (`due [1] [3]`), e o atalho envia só os outros.
-- `/mcp` — só `Authorization: Bearer $MCP_TOKEN` (no claude.ai: conector personalizado, autenticação "API key" enviada como Bearer). Token na URL não é aceito.
+- `/mcp` — `Authorization: Bearer $MCP_TOKEN` (no claude.ai: conector personalizado, autenticação "API key" enviada como Bearer). O token na URL não é aceito.
+- `/mcp/<segredo>` — para cliente que não manda cabeçalho, como o ChatGPT, que só aceita OAuth ou nenhuma autenticação. O endereço é a própria senha: quem o tiver lê os dados. O segredo sai do `MCP_TOKEN` por HMAC, então não revela o token, e trocar o token troca o endereço. O log de acesso o mostra como `/mcp/<hidden>`. Para copiá-lo sem que apareça na tela: `uv run health-sync secret-url --url https://<host>` (pede o `MCP_TOKEN` sem eco, confere que o endereço responde e o põe na área de transferência). No ChatGPT: Configurações › Apps › Criar, autenticação "Nenhuma".
 
 Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary`, `get_trend`, `get_samples`, `get_latest`, `get_sleep`, `get_workouts`, `get_workout_heart_rate`, `get_heartbeats` e `get_circadian_windows` (previsões de um app de ritmo circadiano, não dados do Saúde).
 

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
+import logging
 import os
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -62,19 +65,53 @@ def _bearer_ok(header: str | None, token: str) -> bool:
     return hmac.compare_digest(header[7:].strip().encode(), token.encode())
 
 
+def secret_path(token: str) -> str:
+    """The secret part of `/mcp/<secret>`, for a client that cannot send a header.
+
+    ChatGPT only connects with OAuth or with no authentication at all, so it gets an
+    address that is itself the password. It comes from MCP_TOKEN one way: whoever has
+    the address cannot learn the token, and a new token makes a new address.
+    """
+    digest = hmac.new(token.encode(), b"health-sync: MCP address without a header", hashlib.sha256)
+    return digest.hexdigest()[:32]
+
+
+_SECRET_IN_PATH = re.compile(r"/mcp/[^/?#\s\"]+")
+
+
+def hide_secret_paths(text: str) -> str:
+    return _SECRET_IN_PATH.sub("/mcp/<hidden>", text)
+
+
+class HideSecretPaths(logging.Filter):
+    """Keeps the secret address out of the access log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(
+                hide_secret_paths(arg) if isinstance(arg, str) else arg for arg in record.args
+            )
+        return True
+
+
 class McpAuth:
-    """Guards /mcp with `Authorization: Bearer <MCP_TOKEN>`."""
+    """Guards /mcp with `Authorization: Bearer <MCP_TOKEN>`, or with the secret address."""
 
     def __init__(self, app: ASGIApp, token: str) -> None:
         self._app = app
         self._token = token
+        self._secret = secret_path(token).encode()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"].startswith("/mcp"):
             headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
             if not _bearer_ok(headers.get("authorization"), self._token):
-                await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
-                return
+                rest = scope["path"].removeprefix("/mcp/")
+                given = rest.split("/", 1)[0] if rest != scope["path"] else ""
+                if not given or not hmac.compare_digest(given.encode(), self._secret):
+                    await JSONResponse({"error": "unauthorized"}, 401)(scope, receive, send)
+                    return
+                scope = {**scope, "path": "/mcp", "raw_path": b"/mcp"}
         await self._app(scope, receive, send)
 
 
