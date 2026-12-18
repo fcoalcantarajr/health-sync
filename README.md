@@ -9,7 +9,7 @@ Claude ──────────── /mcp ────────▶ hea
 
 ## O que ele guarda
 
-O servidor entende 40 tipos do Saúde, listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, sono, respiração, corpo, audição e mobilidade. O atalho envia os 33 que o app Atalhos lê. Os outros sete, os treinos, as metas, o batimento a batimento e o passado entram pela [exportação do app Saúde](docs/historico.md). O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
+O servidor entende 40 tipos do Saúde, listados em [`metrics.py`](src/health_sync/metrics.py): atividade, coração, sono, respiração, corpo, audição e mobilidade. O atalho envia os 33 que o app Atalhos lê. Os outros sete, as metas, o batimento a batimento e o passado entram pela [exportação do app Saúde](docs/historico.md). Os treinos também, e os novos podem vir pelo atalho com o app gratuito Actions ([docs/atalho.md](docs/atalho.md#treinos-pelo-app-actions)). O que falta para substituir o HealthAPI está em [docs/paridade-healthapi.md](docs/paridade-healthapi.md).
 
 | Tipo de dado | Regra do dia |
 |---|---|

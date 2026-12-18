@@ -1,7 +1,8 @@
 """Workouts sent as columns. All data is synthetic.
 
-Nobody has seen yet what the Shortcuts app sends for a workout. Beyond the formats asked for,
-the texts here are what Apple's own formatters write in Portuguese and in English.
+The Shortcut reads workouts through the Actions app, which writes a distance as "2.746,215 m"
+and the energy as a bare number. The other texts here are what Apple's own formatters write in
+Portuguese and in English.
 """
 
 import json
@@ -483,9 +484,9 @@ def test_clock_rejects_invalid_fields(duration: str) -> None:
 
 # ---- a workout sent as it ends, and again by the export ----------------------------
 #
-# Nothing sends a workout as it ends yet. These pin what the server would do today with such a
-# provisional one when the Health export brings the official. A workout is known by the text of
-# its start, its activity and its source. The end is not part of that.
+# The Shortcut sends a workout soon after it ends, through the Actions app, and the export brings
+# it again later. A workout is known by the text of its start, its activity and its source. The
+# end is not part of that.
 
 OFFICIAL = row(
     at(13, 6), "Running", source="Watch", duration="44.5 min", energy="350 kcal", distance="5.2 km"
@@ -568,10 +569,69 @@ async def test_a_double_lasts_until_the_export_has_a_newer_workout(service: Heal
     assert await count() == 3  # Yoga, Running, Yoga: the double is gone
 
 
-async def test_a_provisional_workout_that_comes_late_replaces_the_official_one(
+async def test_a_workout_sent_late_without_figures_keeps_the_official_ones(
     service: HealthService,
 ) -> None:
     await upload(service, OFFICIAL, workout_complete="true")
-    await upload(service, {**OFFICIAL, "energy": "", "distance": ""})
+    await upload(service, {**OFFICIAL, "duration": "", "energy": "", "distance": ""})
     (workout,) = await service.workouts(DAY, DAY)
-    assert (workout["energy_kcal"], workout["distance_km"]) == (None, None)
+    assert (workout["duration_min"], workout["energy_kcal"], workout["distance_km"]) == (
+        44.5,
+        350.0,
+        5.2,
+    )
+
+
+async def test_the_shortcut_resending_a_workout_keeps_what_only_the_export_has(
+    service: HealthService,
+) -> None:
+    # The export: Health's duration, without the pauses, the distance and the heart rate.
+    exported = row(at(14, 6), "Musculação", 50, duration="40 min", energy="300", source="Watch")
+    heart = {"hr_average": "120", "hr_min": "80", "hr_max": "160"}
+    await upload(service, {**exported, "distance": "612 m", **heart})
+    # The Shortcut, through the Actions app: no duration, no heart rate, here no distance either,
+    # and an energy figure with more decimals.
+    await upload(service, row(at(14, 6), "Musculação", 50, energy="300,25", source="Watch"))
+    (found,) = await service.workouts(date(2026, 12, 14), date(2026, 12, 14))
+    assert (found["duration_min"], found["energy_kcal"], found["distance_km"]) == (
+        40,
+        300.25,
+        0.612,
+    )
+    assert found["heart_rate"] == {"average": 120, "min": 80, "max": 160}
+
+
+async def test_a_new_workout_from_the_shortcut_lasts_from_start_to_end(
+    service: HealthService,
+) -> None:
+    await upload(service, row(at(14, 6), "Caminhada", 30, distance="2.746,215 m", source="Watch"))
+    (found,) = await service.workouts(date(2026, 12, 14), date(2026, 12, 14))
+    assert (found["duration_min"], found["distance_km"], found["energy_kcal"]) == (30, 2.746, None)
+
+
+def test_rows_split_by_tabs_are_workouts_and_may_leave_fields_blank() -> None:
+    start, end = at(14, 6).isoformat(), at(14, 6, 30).isoformat()
+    lines = [
+        f"{start}\t{end}\tWalking\tWatch\t52,3170\t2.746,215 m",
+        f"{end}\t{at(14, 7).isoformat()}\tTraditional Strength Training\tApp\t\t",
+    ]
+    walk, lift = IngestPayload.model_validate({"workout_rows": "\n".join(lines) + "\n"}).workouts
+    assert (walk.activity, walk.source, walk.energy_kcal, walk.distance_km) == (
+        "Walking",
+        "Watch",
+        52.317,
+        2.746,
+    )
+    assert (lift.energy_kcal, lift.distance_km, lift.duration_min) == (None, None, 30)
+
+
+@pytest.mark.parametrize(
+    ("sent", "error"),
+    [
+        ({"workout_rows": "a\tb"}, "workout_rows line 1 does not have 6 fields"),
+        ({"workout_rows": "\t".join("abcdef"), "workout_start": "x"}, "not both"),
+    ],
+)
+def test_rows_must_be_whole_and_alone(sent: dict[str, str], error: str) -> None:
+    with pytest.raises(ValidationError, match=error):
+        IngestPayload.model_validate(sent)

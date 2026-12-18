@@ -27,10 +27,11 @@ from pathlib import Path
 from typing import Any
 
 from health_sync.metrics import METRICS
+from health_sync.models import WORKOUT, WORKOUT_ROW_FIELDS
 
 NAME = "Health Sync"
 KEY_NAME = "Health Sync chave"  # "Health Sync" finds it by this name
-VERSION = "10"  # shown by get_health_overview: raise it with every change the iPhone must get
+VERSION = "11"  # shown by get_health_overview: raise it with every change the iPhone must get
 SKIP_FILE = Path(__file__).resolve().parents[2] / "local" / "skip-types.txt"
 RECENT_MINUTES = 60  # skip a run started by the automation this soon after a full sync
 ISO = "yyyy-MM-dd'T'HH:mm:ssXXXXX"
@@ -90,6 +91,28 @@ assert sorted(k for g in GROUPS for k in g) == sorted(
     k for k, m in METRICS.items() if m.health_name
 ), "every metric Shortcuts can read in one group"
 
+# Workouts: the Shortcuts app has no action that reads them, but the free Actions app does (Find
+# Workout). Its newest workouts come first; the server keeps the figures this leaves blank.
+FIND_WORKOUT = {
+    "TeamIdentifier": "YG56YK5RN5",
+    "BundleIdentifier": "com.sindresorhus.Actions",
+    "Name": "Actions",
+    "AppIntentIdentifier": "WorkoutAppEntity",
+    "ActionRequiresAppInstallation": True,
+}
+WORKOUT_LIMIT = 30
+# Each field of `workout_rows`, by its name in the Actions app.
+WORKOUT_PROPERTIES = {
+    "start": "startDate",
+    "end": "endDate",
+    "activity": "workoutType",
+    "source": "sourceName",
+    "energy": "activeCalories",
+    "distance": "totalDistance",
+}
+assert tuple(WORKOUT_PROPERTIES) == WORKOUT_ROW_FIELDS, "the fields in the server's order"
+WORKOUTS = "workouts"  # the group's name for /ingest/recent, as get_health_overview counts them
+
 OBJECT = "\N{OBJECT REPLACEMENT CHARACTER}"
 INPUT_CLASSES = ("WFStringContentItem", "WFAppContentItem", "WFDictionaryContentItem")
 Ref = dict[str, Any]
@@ -116,6 +139,14 @@ SHORTCUT_INPUT: Ref = {"Type": "ExtensionInput"}
 
 def prop(name: str) -> dict[str, Any]:
     return {"Type": "WFPropertyVariableAggrandizement", "PropertyName": name}
+
+
+def entity_prop(name: str) -> dict[str, Any]:
+    """A property of something another app finds, as the Actions app's workouts."""
+    return {
+        **prop(name),
+        "PropertyUserInfo": {"WFLinkEntityContentPropertyUserInfoPropertyIdentifier": name},
+    }
 
 
 def date_as(fmt: str) -> dict[str, Any]:
@@ -170,10 +201,14 @@ class Shortcut:
         self.questions: list[dict[str, Any]] = []
 
     def add(self, action: str, **params: Any) -> str:
+        return self.add_from(f"is.workflow.actions.{action}", **params)
+
+    def add_from(self, identifier: str, **params: Any) -> str:
+        """An action by its full identifier, which for another app's starts with that app's."""
         uid = str(uuid.uuid4()).upper()
         self.actions.append(
             {
-                "WFWorkflowActionIdentifier": f"is.workflow.actions.{action}",
+                "WFWorkflowActionIdentifier": identifier,
                 "WFWorkflowActionParameters": {"UUID": uid, **params},
             }
         )
@@ -390,6 +425,44 @@ def health_columns(s: Shortcut, key: str, days: int, limit: int) -> dict[str, di
     return columns
 
 
+def workout_rows(s: Shortcut) -> dict[str, dict[str, Any]]:
+    """The newest workouts, one per line, their fields split by tabs.
+
+    A column per field would be quicker, but a property read from a list may skip the blank
+    ones, and then the rows would not line up. A repeat writes every field, blank or not.
+    """
+    found = s.add_from(
+        f"{FIND_WORKOUT['BundleIdentifier']}.{FIND_WORKOUT['AppIntentIdentifier']}",
+        AppIntentDescriptor=FIND_WORKOUT,
+        WFContentItemInputParameter="Library",  # all of them: else the iPhone asks which
+        WFContentItemFilter={
+            "Value": {
+                "WFActionParameterFilterPrefix": 1,
+                "WFActionParameterFilterTemplates": [],
+                "WFContentPredicateBoundedDate": False,
+            },
+            "WFSerializationType": "WFContentPredicateTableTemplate",
+        },
+        WFContentItemLimitEnabled=True,
+        WFContentItemLimitNumber=WORKOUT_LIMIT,
+    )
+    group = str(uuid.uuid4()).upper()
+    s.add(
+        "repeat.each",
+        GroupingIdentifier=group,
+        WFControlFlowMode=0,
+        WFInput=attach(output_of(found, "Workouts")),
+    )
+    item = variable("Repeat Item")
+    parts: list[Part] = []
+    for field, name in WORKOUT_PROPERTIES.items():
+        dates = [date_as(ISO)] if field in ("start", "end") else []
+        parts += ["\t", {**item, "Aggrandizements": [entity_prop(name), *dates]}]
+    s.text(*parts[1:])
+    end = s.add("repeat.each", GroupingIdentifier=group, WFControlFlowMode=2)
+    return {f"{WORKOUT}_rows": text_of(s.joined(output_of(end, "Repeat Results")))}
+
+
 def build_key() -> Shortcut:
     """The shortcut that keeps the token, the only one that iOS asks about."""
     s = Shortcut(KEY_NAME)
@@ -408,8 +481,12 @@ def build(
     skip: Collection[str] = (),
     columns: Columns = health_columns,
     groups: tuple[dict[str, tuple[int, int]], ...] = GROUPS,
+    workouts: bool = False,
 ) -> Shortcut:
-    """The sync shortcut, without the types in `skip`. `columns` and `groups` are for tests."""
+    """The sync shortcut, without the types in `skip`. `columns` and `groups` are for tests.
+
+    With `workouts`, it also sends the newest workouts, last: it needs the Actions app.
+    """
     selected = [
         {key: search for key, search in group.items() if key not in skip} for group in groups
     ]
@@ -435,7 +512,8 @@ def build(
     # hand always sends them all.
     s.set_variable("Recebidos", s.text("-"))
     automatic = s.when(s.text(SHORTCUT_INPUT), 99, "auto")
-    asked = "".join(f"&group={','.join(group)}" for group in sends)
+    names = [list(group) for group in sends] + ([[WORKOUTS]] if workouts else [])
+    asked = "".join(f"&group={','.join(group)}" for group in names)
     answer = s.request("GET", [base, f"/ingest/recent?minutes={RECENT_MINUTES}{asked}"], key)
     recent = s.when(answer, 99, "recent")
     s.stop()
@@ -455,6 +533,10 @@ def build(
         for metric, (days, limit) in group.items():
             fields |= columns(s, metric, days, limit)
         upload(fields, ", ".join(group))
+        pending()
+    if workouts:
+        pending = s.when(received, 999, f"[{len(sends) + 1}]")
+        upload(workout_rows(s), "treinos (app Actions)")
         pending()
 
     # Only when nothing is missing is it a full sync; otherwise the next run sends the rest.
@@ -491,6 +573,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         type=Path,
         help="types to leave out, one key per line (default: local/skip-types.txt, if it exists)",
     )
+    parser.add_argument(
+        "--workouts",
+        action="store_true",
+        help="also send the newest workouts: the iPhone needs the free Actions app",
+    )
     args = parser.parse_args(argv)
     skip_file = args.skip_file or (SKIP_FILE if SKIP_FILE.exists() else None)
     try:
@@ -500,8 +587,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     folder = args.out.expanduser()
     folder.mkdir(parents=True, exist_ok=True)
     content = f"without the types in {skip_file}" if skip_file else "every type"
-    print(f"Version {VERSION}, {content}")
-    for shortcut in (build_key(), build(args.url, args.name, skip=skip)):
+    print(f"Version {VERSION}, {content}" + (", with workouts" if args.workouts else ""))
+    sync = build(args.url, args.name, skip=skip, workouts=args.workouts)
+    for shortcut in (build_key(), sync):
         print(shortcut.save(folder))
 
 

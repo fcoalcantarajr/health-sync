@@ -254,6 +254,8 @@ class Phone:
         self.notices: list[str] = []
         self.requests: list[str] = []  # what got through, as "POST /ingest"
         self.lose_connection_after: int | None = None  # requests of a run that get through
+        self.has_actions_app = True
+        self.workouts: list[dict[str, str]] = []  # what the Actions app finds, newest first
 
     def run(self, plist: dict[str, Any], given: str = "") -> str | None:
         """Return what the shortcut outputs, if anything."""
@@ -266,12 +268,16 @@ class Phone:
             if ref["Type"] == "ExtensionInput":
                 return given
             if ref["Type"] == "Variable":
-                return variables.get(ref["VariableName"])
-            value = results[ref["OutputUUID"]]
+                value = variables.get(ref["VariableName"])
+            else:
+                value = results[ref["OutputUUID"]]
             for detail in ref.get("Aggrandizements", []):
                 if "PropertyName" in detail:
-                    name = detail["PropertyName"]  # a sample may not have it
-                    value = [sample[name] for sample in value if name in sample]
+                    name = detail["PropertyName"]
+                    if isinstance(value, dict):  # one item: a field it lacks is blank
+                        value = value.get(name, "")
+                    else:  # a list: an item that lacks it is skipped
+                        value = [sample[name] for sample in value if name in sample]
             return value
 
         def text(token: dict[str, Any]) -> str:
@@ -291,10 +297,40 @@ class Phone:
             contains = params["WFConditionalActionString"] in value
             return {99: contains, 999: not contains}[params["WFCondition"]]
 
-        for action in plist["WFWorkflowActions"]:
+        steps = plist["WFWorkflowActions"]
+        loops: list[dict[str, Any]] = []  # open Repeat with Each, innermost last
+        last: Any = None  # what the latest action gave, the result of a repeat's round
+        at = -1
+        while (at := at + 1) < len(steps):
+            action = steps[at]
             kind = action["WFWorkflowActionIdentifier"].removeprefix("is.workflow.actions.")
             params = action["WFWorkflowActionParameters"]
             result: Any = None
+            if kind == "repeat.each" and all(branches):
+                if params["WFControlFlowMode"] == 0:
+                    items = list(read(params["WFInput"]["Value"]) or [])
+                    group = params["GroupingIdentifier"]
+                    if not items:  # straight to its end, with no results
+                        at = next(
+                            n
+                            for n, a in enumerate(steps)
+                            if a["WFWorkflowActionParameters"].get("GroupingIdentifier") == group
+                            and a["WFWorkflowActionParameters"]["WFControlFlowMode"] == 2
+                        )
+                        results[steps[at]["WFWorkflowActionParameters"]["UUID"]] = []
+                        continue
+                    loops.append({"start": at, "items": items, "done": []})
+                    variables["Repeat Item"] = items[0]
+                    continue
+                loop = loops[-1]
+                loop["done"].append(last)
+                if len(loop["done"]) < len(loop["items"]):
+                    variables["Repeat Item"] = loop["items"][len(loop["done"])]
+                    at = loop["start"]
+                    continue
+                loops.pop()
+                results[params["UUID"]] = loop["done"]
+                continue
             if kind == "conditional":
                 if params["WFControlFlowMode"] == 0:
                     branches.append(all(branches) and holds(params))
@@ -324,6 +360,11 @@ class Phone:
                         self.notices.append("Nenhuma Amostra Encontrada")
                         return None
                     result = [self.health[name]]
+                case "com.sindresorhus.Actions.WorkoutAppEntity":
+                    if not self.has_actions_app:
+                        self.notices.append("Actions não está instalado")
+                        return None
+                    result = self.workouts[: params["WFContentItemLimitNumber"]]
                 case "text.combine":
                     result = "\n".join(read(params["text"]["Value"]))
                 case "downloadurl":
@@ -349,7 +390,7 @@ class Phone:
                     return None
                 case _:
                     raise AssertionError(f"the phone does not know {kind}")
-            results[params["UUID"]] = result
+            results[params["UUID"]] = last = result
         return None
 
 
@@ -616,3 +657,78 @@ def test_groups_are_counted_after_leaving_types_out(phone: Phone) -> None:
 def test_cannot_mark_an_empty_selection_as_synced() -> None:
     with pytest.raises(ValueError, match="at least one"):
         build(URL, skip=set(METRICS))
+
+
+# ---- workouts, through the Actions app ----------------------------------------------
+
+
+def walk(start: str, end: str, **more: str) -> dict[str, str]:
+    """A workout as the Actions app gives it. A field it does not have is left out."""
+    return {"startDate": start, "endDate": end, "workoutType": "Walking", **more}
+
+
+def test_without_the_option_nothing_needs_the_actions_app() -> None:
+    plain = json.dumps(build(URL).plist())
+    assert "sindresorhus" not in plain and "workout" not in plain
+    with_workouts = build(URL, workouts=True).plist()
+    (find,) = [
+        a["WFWorkflowActionParameters"]
+        for a in with_workouts["WFWorkflowActions"]
+        if a["WFWorkflowActionIdentifier"].startswith("com.sindresorhus.Actions.")
+    ]
+    # Without "Library" the iPhone asks which workout, and a list given to it is a picker.
+    assert find["WFContentItemInputParameter"] == "Library"
+    assert find["AppIntentDescriptor"]["ActionRequiresAppInstallation"] is True
+    assert "workout_complete" not in json.dumps(with_workouts)  # it would erase the rest
+
+
+def test_the_newest_workouts_go_last_and_blank_fields_stay_in_place(
+    phone: Phone, store: MemoryStore
+) -> None:
+    phone.workouts = [
+        walk(
+            "2026-12-14T18:00:00-03:00",
+            "2026-12-14T18:30:00-03:00",
+            sourceName="Watch",
+            activeCalories="52,3170492838116",
+            totalDistance="2.746,215 m",
+        ),
+        # No source, energy or distance: the next fields must not slide into their place.
+        walk("2026-12-14T07:00:00-03:00", "2026-12-14T07:20:00-03:00"),
+    ]
+    phone.run(build(URL, workouts=True).plist())
+    assert phone.notices == []
+    assert phone.requests[-2:] == ["POST /ingest", "POST /ingest"]  # workouts, then the end
+    day = json.loads(store.objects["workouts/2026-12-14.json"])
+    found = sorted(
+        (w["start"], w["source"], w["energy_kcal"], w["distance_km"]) for w in day.values()
+    )
+    assert found == [
+        ("2026-12-14T07:00:00-03:00", None, None, None),
+        ("2026-12-14T18:00:00-03:00", "Watch", 52.317, 2.746),
+    ]
+    assert "last_full_sync_at" in status(store)
+
+
+def test_no_workouts_is_not_a_failure(phone: Phone, store: MemoryStore) -> None:
+    phone.run(build(URL, workouts=True).plist())
+    assert phone.notices == []
+    assert "last_full_sync_at" in status(store)
+
+
+def test_an_automatic_run_skips_workouts_that_came_in_whole(phone: Phone) -> None:
+    phone.workouts = [walk("2026-12-14T18:00:00-03:00", "2026-12-14T18:30:00-03:00")]
+    plist = build(URL, workouts=True).plist()
+    phone.run(plist)
+    sent = len(phone.requests)
+    phone.run(plist, given="auto")
+    assert phone.requests[sent:] == ["GET /ingest/recent"]
+
+
+def test_command_adds_workouts_only_when_asked(signed: list[list[str]], tmp_path: Path) -> None:
+    def finds_workouts(*extra: str) -> bool:
+        main(["--url", URL, "--out", str(tmp_path), *extra])
+        return b"sindresorhus" in (tmp_path / "Health Sync.shortcut").read_bytes()
+
+    assert not finds_workouts()
+    assert finds_workouts("--workouts")

@@ -2,7 +2,8 @@
 
 O atalho lê no iPhone as amostras mais novas do app Saúde e manda para o serviço. Um comando deste repositório monta os arquivos. No iPhone, você importa, responde às permissões uma vez e liga a automação.
 
-- O passado, os treinos, as metas, o batimento a batimento e sete tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
+- O passado, as metas, o batimento a batimento e sete tipos que o app Atalhos não lê entram por outro caminho: a [exportação do app Saúde](historico.md).
+- Os treinos novos podem vir pelo atalho, com o app gratuito Actions no iPhone ([opção `--workouts`](#treinos-pelo-app-actions)). Sem ele, também vêm pela exportação.
 - Sem um Mac, dá para [montar à mão](#alternativa-montar-à-mão) um atalho menor.
 
 ## 1. Gerar no Mac
@@ -63,6 +64,20 @@ Ao importar uma versão nova, repita esta seção: rode-a uma vez à mão e veja
 
 A palavra `auto` avisa que a execução é automática. Se houve uma sincronização completa há menos de 60 minutos, o atalho só consulta `GET /ingest/recent` e para, sem ler o Saúde. Uma execução que parou no meio não conta como completa: a próxima abertura envia só os grupos que faltaram. Rodado à mão, ele sempre envia tudo. Reenviar não duplica nada.
 
+### Treinos pelo app Actions
+
+O app Atalhos não tem ação para ler treinos. O app gratuito Actions, de Sindre Sorhus, tem: **Find Workout**. Com ele instalado no iPhone, gere com `--workouts`:
+
+```bash
+uv run python -m health_sync.shortcut --url https://<serviço> --out ~/Downloads --workouts
+```
+
+- O atalho envia os 30 treinos mais novos, depois dos tipos e antes da confirmação final: início, fim, atividade, origem, energia ativa e distância.
+- A FC do treino e a duração sem as pausas não vêm por aqui. Elas chegam pela exportação, e um treino que o atalho envia de novo não apaga o que a exportação guardou.
+- Um treino apagado no Saúde continua aqui até a próxima importação da exportação, que limpa os que sumiram.
+- Sem o app Actions, essa ação para o atalho. Por isso a opção fica desligada por padrão.
+- Na primeira execução, o iPhone pergunta se o Actions pode ler os treinos no Saúde.
+
 O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. Para testar, abra o app no próprio iPhone: aberto pelo Espelhamento do iPhone, ele não disparou a automação.
 
 ## O que o atalho faz
@@ -76,6 +91,7 @@ O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS nã
   - Um grupo aproveitado pode ter até 60 minutos quando a sincronização se completa. O que o iPhone gravou nele nesse meio-tempo vem na próxima execução automática depois de uma hora, ou numa execução manual.
   - Vale quando o servidor recebeu cada tipo, não quem mandou: uma carga pelo importador do histórico também conta, e o grupo pode ser pulado por até uma hora.
 - Uma execução manual envia sempre tudo.
+- Com `--workouts`, um sétimo envio traz os treinos mais novos. Ele conta como os outros grupos na retomada, pelo nome `workouts`. Se não houver treino nenhum, o envio vai vazio, o servidor aceita, e a execução automática seguinte envia de novo.
 - No fim, informa a própria versão (`VERSION`, no gerador), que aparece em `get_health_overview`. O atalho importado não se atualiza sozinho: toda mudança no gerador pede uma versão nova e outra importação.
 
 ## Formato que o servidor espera
@@ -131,6 +147,10 @@ Campos opcionais, para um atalho que sincroniza todos os tipos:
 
 O servidor também aceita `workout_start`, `workout_end` (datas com fuso) e `workout_activity`. Cada linha representa um treino. As colunas opcionais são `workout_duration` (por exemplo, `1 h 5 min`), `workout_energy` (kcal), `workout_distance` (km), `workout_source` e a FC em bpm, sem a unidade, em `workout_hr_average`, `workout_hr_min` e `workout_hr_max` (as três ou nenhuma). Mantenha uma linha vazia quando faltar um valor. Sem duração, vale o intervalo entre início e fim.
 
+Em vez das colunas, dá para mandar `workout_rows`: um treino por linha, com seis campos separados por tabulação, nesta ordem: início, fim, atividade, origem, energia e distância. Um campo vazio fica vazio, sem deslocar os outros. É o que o atalho manda, porque uma propriedade lida de uma lista de treinos pode pular os vazios, e aí as colunas desalinham. Não mande `workout_rows` junto com as colunas.
+
+Um treino enviado de novo (mesmo início, atividade e origem) troca o que estava guardado, menos os números que o novo envio deixou vazios: duração, energia, distância e FC. Assim o atalho não apaga o que só a exportação traz.
+
 Use `workout_complete=true` só para uma sequência completa por data de início. O servidor remove treinos ausentes estritamente entre o primeiro e o último início. Um envio vazio preserva tudo. A lista `workouts`, com um objeto por treino, continua válida.
 
 Limites: cada `POST` aceita até 5 MB, e cada consulta MCP cobre até 366 dias.
@@ -155,13 +175,15 @@ O passado entra pela [exportação do app Saúde](historico.md). O jeito antigo 
 Um atalho gerado com `plistlib` é importado mesmo quando está errado. Estes erros já aconteceram:
 
 - **Nome do tipo:** o plist guarda o nome que o app Atalhos usa por dentro, em inglês mesmo com o iPhone em português. Nem sempre é o nome do app Saúde: energia ativa é `Active Calories`, e preparo cardiorrespiratório é `VO2 Max`. Um nome que o Atalhos não conhece é importado sem erro, e a busca para tudo. A [tabela](#tipos-e-formatos-esperados) traz os nomes certos, e o app Atalhos do Mac tem a mesma lista, no binário do ActionKit.
-- **Tipos que não existem no Atalhos:** exposição à luz do dia, distúrbios respiratórios, redução de som, notificações de ruído e esforço físico. Também não há ação para ler treinos, metas de atividade nem batimento a batimento.
+- **Tipos que não existem no Atalhos:** exposição à luz do dia, distúrbios respiratórios, redução de som, notificações de ruído e esforço físico. Também não há ação para ler metas de atividade nem batimento a batimento. Treinos, só pelo app Actions.
 - **O limite não deixa a busca rápida; a janela, sim.** O iPhone lê a janela inteira antes de cortar no limite. Dez anos de passos levaram mais de 20 segundos, mesmo para trazer 75 amostras.
 - **Amostras demais numa ação só** param o atalho com "Houve um problema ao executar o atalho". Um envio com pouco mais de 2.500 passou; juntar dezenas de milhares, não.
 - **Sono, horas em pé, atenção plena e alertas cardíacos** vêm sem unidade e sem origem. Atenção plena e alertas vêm também sem valor, e o gerador não manda essa coluna.
 - **Sem data, sete dias:** uma busca sem filtro de data procura só nos últimos 7 dias. Escreva sempre o período.
 - **Busca vazia para tudo:** o iPhone mostra "Nenhuma Amostra Encontrada", e nada depois dela roda. O aviso é o mesmo para nome errado, falta de permissão e falta de amostra no período. Por isso a janela de cada tipo é a maior que ainda fica rápida, e os tipos da lista local ficam de fora.
 - **"Se" com a entrada do atalho vazia:** dá "Escolha um valor para cada parâmetro nesta ação". Passe a entrada por uma ação **Texto** antes de testar.
+- **Ação de outro app (Find Workout, do Actions):** sem `WFContentItemInputParameter` igual a `Library`, o iPhone pede para escolher um treino. Uma lista passada a uma ação que espera um item só também abre um seletor: junte antes com **Combinar Texto**.
+- **O limite da busca de treinos não foi conferido no iPhone.** A ação mostra os mais novos primeiro. Se o Actions ignorar o limite, o atalho manda todos os treinos, o que só deixa o envio maior.
 - **"Tem qualquer valor" num texto vazio é verdadeiro.** Para saber se há conteúdo, teste com "contém". Já uma variável que nunca recebeu nada conta como vazia.
 - **Atalho que roda outro:** no iPhone funciona pelo nome e devolve texto, se o atalho chamado terminar com a ação **Parar e Gerar Saída** (`output`). O iPhone pergunta uma vez se pode. No Mac, a confirmação aparece fora do app Atalhos.
 - **Assinar às vezes falha na primeira tentativa.** Repita o `shortcuts sign`.
