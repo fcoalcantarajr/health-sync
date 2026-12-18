@@ -493,6 +493,25 @@ def goal_out(metric: Metric, goal: float, value: float | None) -> dict[str, Any]
     return {"goal": goal, "value": value, "unit": metric.unit, "met": met}
 
 
+# What only the export of the Health app brings: the Shortcut sends a workout without them.
+_WORKOUT_FIGURES = (
+    *("duration_min", "energy_kcal", "distance_km"),
+    *("hr_average_bpm", "hr_min_bpm", "hr_max_bpm"),
+)
+
+
+def _kept_figures(sent: dict[str, Any], stored: dict[str, Any] | None) -> dict[str, Any]:
+    """A workout sent again keeps the figures stored for it that this upload left blank.
+
+    The Shortcut reads no heart rate, nor Health's duration, and some apps leave the distance
+    out of what it reads. The heart rate comes as all three or none, on both sides.
+    """
+    if not stored:
+        return sent
+    blank = {f: stored[f] for f in _WORKOUT_FIGURES if sent.get(f) is None and f in stored}
+    return sent | blank
+
+
 class HealthService:
     def __init__(self, store: Store, tz: ZoneInfo) -> None:
         self._store = store
@@ -548,6 +567,8 @@ class HealthService:
                 for k, v in current.items()
                 if k in items or not first < datetime.fromisoformat(v["start"]) < last
             }
+        if key.startswith("workouts/"):
+            items = {k: _kept_figures(v, current.get(k)) for k, v in items.items()}
         cut = {_first_copy(k) for k in kept.keys() - items.keys()}
         items = {k: v for k, v in items.items() if _first_copy(k) not in cut}
         merged = {**kept, **items}
@@ -639,7 +660,7 @@ class HealthService:
             files[f"samples/{sample.type}/{day}.json"][key] = sample.model_dump(mode="json")
         for workout in payload.workouts:
             day = workout.start.astimezone(self._tz).date()
-            files[f"workouts/{day}.json"][workout.key()] = workout.model_dump(mode="json")
+            files[f"workouts/{day}.json"][workout.key()] = workout.stored()
         for series in payload.heartbeats:
             day = series.start.astimezone(self._tz).date()
             files[f"heartbeats/{day}.json"][series.key()] = series.model_dump(mode="json")

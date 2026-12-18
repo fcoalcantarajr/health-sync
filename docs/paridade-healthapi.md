@@ -12,7 +12,7 @@ A situação fala do que o software faz, não de quais dados uma pessoa tem. Tam
 
 ### O que a exportação manual implica
 
-Esses dados param na última exportação e só voltam a ficar em dia quando alguém exporta e importa de novo. Até lá, um treino feito ontem não aparece, e a resposta não avisa que ele falta. As amostras vão até a véspera da exportação; treinos, metas e batimento a batimento, até o dia dela. Uma meta mudada no iPhone também só muda aqui na importação seguinte.
+Esses dados param na última exportação e só voltam a ficar em dia quando alguém exporta e importa de novo. Até lá, um treino feito ontem não aparece, e a resposta não avisa que ele falta, a não ser que o atalho tenha a opção de treinos pelo app Actions: aí o treino chega sem a FC guardada com ele e sem a duração sem pausas. As amostras vão até a véspera da exportação; treinos, metas e batimento a batimento, até o dia dela. Uma meta mudada no iPhone também só muda aqui na importação seguinte.
 
 Para saber até que dia há dado de cada tipo, de treinos e de batimento a batimento, veja a cobertura em `get_health_overview`. O dono aceitou essa atualização manual como limite.
 
@@ -27,7 +27,7 @@ Para saber até que dia há dado de cada tipo, de treinos e de batimento a batim
 | `get_samples` | No ar |
 | `get_latest` | No ar |
 | `get_sleep` | No ar |
-| `get_workouts` | No ar, com atividade, horário, duração, energia e distância; os treinos chegam pela exportação |
+| `get_workouts` | No ar, com atividade, horário, duração, energia e distância; os treinos chegam pela exportação e, com o app Actions, pelo atalho |
 | `get_workout_heart_rate` | No ar; a FC chega pelo atalho e os treinos, pela exportação |
 
 O batimento a batimento tem uma ferramenta própria, `get_heartbeats`.
@@ -52,7 +52,7 @@ A chave do health-sync é usada no envio, no bucket e nas ferramentas. A regra d
 | Audição | `environmentalSoundReduction` → `sound_reduction`, `environmentalAudioExposureEvent` → `noise_events` | No ar pela exportação do app Saúde |
 | Mobilidade | `appleWalkingSteadiness` → `walking_steadiness`, `walkingAsymmetryPercentage` → `walking_asymmetry`, `walkingDoubleSupportPercentage` → `double_support`, `walkingSpeed` → `walking_speed`, `walkingStepLength` → `step_length`, `sixMinuteWalkTestDistance` → `six_minute_walk`, `stairAscentSpeed` → `stair_up_speed`, `stairDescentSpeed` → `stair_down_speed` | No ar pelo atalho |
 | Mobilidade | `physicalEffort` → `physical_effort` | No ar pela exportação do app Saúde |
-| Treinos | treinos → `workouts` | No ar pela exportação do app Saúde |
+| Treinos | treinos → `workouts` | No ar pela exportação do app Saúde; os novos, também pelo atalho com o app Actions |
 | Treinos | rota, altitude, ritmo, potência, cadência, clima e queda da FC depois do fim | Limite aceito |
 | Outros | alimentação e água, pressão arterial, sintomas, estado de espírito, medicamentos, ciclo menstrual, o traçado do eletrocardiograma e os demais tipos do Saúde que o HealthAPI aceita e não estão acima | Limite aceito |
 

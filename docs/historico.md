@@ -42,7 +42,7 @@ O que só vem por aqui não chega sozinho: para dados novos, repita os passos co
 
 ## Treinos e metas
 
-- **Treinos:** atividade, início, fim, duração sem as pausas, energia ativa e distância. A atividade vai com o nome em inglês da Apple, como `Traditional Strength Training`. A FC média, mínima e máxima vão com o treino, como o Saúde as guarda. Em treino sem elas, saem das leituras de `heart_rate` no horário dele, de onde vem sempre a série de `get_workout_heart_rate`. Para completar treinos enviados antes disso, importe de novo com `--types workouts`.
+- **Treinos:** atividade, início, fim, duração sem as pausas, energia ativa e distância. A atividade vai com o nome em inglês da Apple, como `Traditional Strength Training`. A FC média, mínima e máxima vão com o treino, como o Saúde as guarda. Em treino sem elas, saem das leituras de `heart_rate` no horário dele, de onde vem sempre a série de `get_workout_heart_rate`. Para completar treinos enviados antes disso, importe de novo com `--types workouts`. Os treinos novos também podem vir pelo atalho, com o app Actions ([docs/atalho.md](atalho.md#treinos-pelo-app-actions)); a FC e a duração sem pausas deles continuam vindo daqui.
 - **Metas:** cada dia recebe as metas que tinha. Se o arquivo terminou há no máximo dois dias, as mais novas passam a valer também de hoje em diante. Num arquivo mais antigo, elas podem ter mudado, e só os dias dele recebem meta. Se a meta mudar no app, importe outra vez.
 
 ## Batimento a batimento

@@ -12,13 +12,14 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import date, datetime
 from itertools import pairwise
-from typing import Annotated
+from typing import Annotated, Any
 
 from pydantic import (
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     field_validator,
     model_validator,
 )
@@ -105,6 +106,8 @@ class Workout(BaseModel):
     hr_average_bpm: Bpm = None
     hr_min_bpm: Bpm = None
     hr_max_bpm: Bpm = None
+    # Health's own duration leaves out the pauses; one worked out from the start and end does not.
+    _duration_sent: bool = PrivateAttr(default=False)
 
     @field_validator(
         "duration_min",
@@ -127,6 +130,7 @@ class Workout(BaseModel):
     def _check(self) -> Workout:
         if self.start.tzinfo is None or self.end.tzinfo is None:
             raise ValueError("start and end must carry a UTC offset")
+        self._duration_sent = self.duration_min is not None
         if self.duration_min is None:
             minutes = (self.end - self.start).total_seconds() / 60
             object.__setattr__(self, "duration_min", round(minutes, 1))
@@ -146,6 +150,13 @@ class Workout(BaseModel):
 
     def key(self) -> str:
         return f"{self.start.isoformat()}|{self.activity}|{self.source or ''}"
+
+    def stored(self) -> dict[str, Any]:
+        """The workout as the bucket keeps it: a figure not sent is blank, not worked out."""
+        data = self.model_dump(mode="json")
+        if not self._duration_sent:
+            data["duration_min"] = None
+        return data
 
 
 class HeartbeatSeries(BaseModel):
@@ -206,6 +217,12 @@ def _column(raw: object) -> list[str]:
     return [line.strip() for line in lines] if any(x.strip() for x in lines) else []
 
 
+def _rows(raw: object) -> list[str]:
+    """The lines of `workout_rows`, without blank ones. Only spaces are trimmed: a tab counts."""
+    lines = raw if isinstance(raw, list) else str(raw or "").replace("\r\n", "\n").split("\n")
+    return [str(line).strip(" ") for line in lines if str(line).strip()]
+
+
 def columns_to_samples(data: dict[str, object]) -> list[dict[str, object]]:
     """Turn flat columns (`steps_start`, `steps_value`, ...) into sample dicts.
 
@@ -249,6 +266,9 @@ WORKOUT_FIELDS = (
     *("hr_average", "hr_min", "hr_max"),  # plain numbers, in bpm
 )
 _WORKOUT_REQUIRED = ("start", "end", "activity")
+# `workout_rows`: one workout per line, these fields split by tabs. The Shortcut sends this,
+# since a column read from a list of workouts may skip the blank ones and leave the rows apart.
+WORKOUT_ROW_FIELDS = ("start", "end", "activity", "source", "energy", "distance")
 
 # Units as iOS writes them in Portuguese and English, in lower case and in the singular.
 _MINUTES = {
@@ -325,6 +345,14 @@ def columns_to_workouts(data: dict[str, object]) -> list[dict[str, object]]:
     or have blank lines, but not fewer lines: there is no telling which workouts they skip.
     """
     cols = {f: _column(data.get(f"{WORKOUT}_{f}")) for f in WORKOUT_FIELDS}
+    if rows_sent := _rows(data.get(f"{WORKOUT}_rows")):
+        if any(cols.values()):
+            raise ValueError(f"send {WORKOUT}_rows or the {WORKOUT}_* columns, not both")
+        cells = [line.split("\t") for line in rows_sent]
+        if bad := [i + 1 for i, row in enumerate(cells) if len(row) != len(WORKOUT_ROW_FIELDS)]:
+            raise ValueError(f"{WORKOUT}_rows line {bad[0]} does not have 6 fields")
+        for n, field in enumerate(WORKOUT_ROW_FIELDS):
+            cols[field] = [row[n].strip() for row in cells]
     rows = max(len(cols[f]) for f in _WORKOUT_REQUIRED)
     for field, col in cols.items():
         if len(col) != rows and (col or field in _WORKOUT_REQUIRED):
