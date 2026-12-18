@@ -124,7 +124,9 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
             "same rule. Ranges and trends cover up to 366 days per call. Data is only as "
             "fresh as the last Shortcut run and only goes back as far as "
             "get_health_overview's coverage, which also lists every metric with its unit: "
-            "check it when freshness, history or the right metric matters."
+            "check it when freshness, history or the right metric matters. "
+            "get_circadian_windows is not Health data: it holds a circadian app's forecasts "
+            "of the best time to start each activity."
         ),
     )
 
@@ -253,6 +255,24 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
             metric: One metric. Defaults to every metric with data.
         """
         return await service.latest(metric)
+
+    @server.tool(annotations=READ_ONLY)
+    async def get_circadian_windows(
+        start_date: str, end_date: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Best times to start each activity, by day, as a circadian rhythm app forecast them.
+
+        These are the app's predictions, not anything Health measured. The app
+        may revise a forecast during the day: `forecast_at` says when it gave each one, and
+        `latest` marks the newest for that activity. Only days with forecasts come.
+
+        Args:
+            start_date: First day, YYYY-MM-DD.
+            end_date: Last day, YYYY-MM-DD. Defaults to today. Max range 366 days.
+        """
+        return await service.circadian_windows(
+            service.parse_date(start_date), service.parse_date(end_date)
+        )
 
     @server.tool(annotations=READ_ONLY)
     async def get_heartbeats(

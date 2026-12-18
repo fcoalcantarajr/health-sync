@@ -78,6 +78,19 @@ uv run python -m health_sync.shortcut --url https://<serviço> --out ~/Downloads
 - Sem o app Actions, essa ação para o atalho. Por isso a opção fica desligada por padrão.
 - Na primeira execução, o iPhone pergunta se o Actions pode ler os treinos no Saúde.
 
+### Janelas do ritmo circadiano
+
+Um app de ritmo circadiano diz a melhor hora de começar cada atividade do dia. Se outro atalho guarda essas previsões num CSV no iCloud Drive › Atalhos, o `Health Sync` pode mandá-lo junto:
+
+```bash
+uv run python -m health_sync.shortcut --url https://<serviço> --out ~/Downloads --windows-file <arquivo>.csv
+```
+
+- O arquivo começa com a linha `collected_at,activity,optimal_start`, e cada linha seguinte é uma previsão: quando o app a deu, a atividade e a hora sugerida, as duas com fuso.
+- O atalho manda o arquivo inteiro, por último. O servidor guarda cada atividade e hora uma vez só, no dia da hora sugerida, então reenviar não duplica nada.
+- Sem o arquivo, o atalho pula esse envio sem aviso. Um arquivo com uma linha estragada é recusado inteiro, e o aviso no fim diz só o número da linha.
+- `get_circadian_windows` mostra as previsões de um dia ou de um período. São recomendações do app, não medidas do Saúde. Se o app mudou a previsão durante o dia, as duas aparecem, e `latest` marca a mais nova.
+
 O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. Para testar, abra o app no próprio iPhone: aberto pelo Espelhamento do iPhone, ele não disparou a automação.
 
 ## O que o atalho faz
@@ -92,6 +105,7 @@ O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS nã
   - Vale quando o servidor recebeu cada tipo, não quem mandou: uma carga pelo importador do histórico também conta, e o grupo pode ser pulado por até uma hora.
 - Uma execução manual envia sempre tudo.
 - Com `--workouts`, um sétimo envio traz os treinos mais novos. Ele conta como os outros grupos na retomada, pelo nome `workouts`. Se não houver treino nenhum, o envio vai vazio, o servidor aceita, e a execução automática seguinte envia de novo.
+- Com `--windows-file`, o último envio traz o arquivo de janelas, pelo nome `windows` na retomada. Sem o arquivo, a execução automática tenta de novo na próxima vez, o que só custa ler o arquivo.
 - No fim, informa a própria versão (`VERSION`, no gerador), que aparece em `get_health_overview`. O atalho importado não se atualiza sozinho: toda mudança no gerador pede uma versão nova e outra importação.
 
 ## Formato que o servidor espera

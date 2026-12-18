@@ -5,6 +5,7 @@ Layout in the bucket (one JSON object per metric per local day):
     samples/<type>/<YYYY-MM-DD>.json   {sample_key: sample}
     workouts/<YYYY-MM-DD>.json         {workout_key: workout}
     heartbeats/<YYYY-MM-DD>.json       {key of the HRV sample: its beats}
+    windows/<YYYY-MM-DD>.json          {activity|start: a circadian app's forecast}
     meta/status.json                   last ingest info, objects with an unknown unit
     meta/goals.json                    {metric: {local date it took effect: goal}}
                                        plus the imported days; see GoalHistory
@@ -38,6 +39,7 @@ from health_sync.models import (
     HeartbeatSeries,
     IngestPayload,
     Sample,
+    Window,
     Workout,
 )
 from health_sync.store import IO_CONCURRENCY, Store
@@ -569,6 +571,8 @@ class HealthService:
             }
         if key.startswith("workouts/"):
             items = {k: _kept_figures(v, current.get(k)) for k, v in items.items()}
+        if key.startswith("windows/"):  # when the app first said it is what counts
+            items = {k: current.get(k) or v for k, v in items.items()}
         cut = {_first_copy(k) for k in kept.keys() - items.keys()}
         items = {k: v for k, v in items.items() if _first_copy(k) not in cut}
         merged = {**kept, **items}
@@ -664,6 +668,10 @@ class HealthService:
         for series in payload.heartbeats:
             day = series.start.astimezone(self._tz).date()
             files[f"heartbeats/{day}.json"][series.key()] = series.model_dump(mode="json")
+        for window in payload.windows:
+            day = window.start.astimezone(self._tz).date()
+            # The file only grows, and each line in it is new: the first of a key is kept.
+            files[f"windows/{day}.json"].setdefault(window.key(), window.model_dump(mode="json"))
 
         async with self._lock:
             # Asked while `files` holds only days with samples: `runs` adds others.
@@ -704,6 +712,7 @@ class HealthService:
         return {
             "samples": len(payload.samples),
             "workouts": len(payload.workouts),
+            "windows": len(payload.windows),
             "objects_written": sum(w for w, _, _ in results),
             "stale_removed": removed,
         }
@@ -716,6 +725,8 @@ class HealthService:
             counts["workouts"] = len(payload.workouts)
         if payload.heartbeats:
             counts["heartbeats"] = len(payload.heartbeats)
+        if payload.windows:
+            counts["windows"] = len(payload.windows)
         at = now.isoformat()
         status = await self._get("meta/status.json") or {}
         if counts:
@@ -1139,6 +1150,8 @@ class HealthService:
         if days := _days_on_file(await self._list("workouts/")):
             coverage["workouts"] = _coverage(days)
         beats = _days_on_file(await self._list("heartbeats/"))
+        if days := _days_on_file(await self._list("windows/")):
+            coverage["circadian_windows"] = _coverage(days)
         return {
             "timezone": str(self._tz),
             "today": self.today().isoformat(),
@@ -1148,6 +1161,38 @@ class HealthService:
             "no_data": [m.key for m in metrics if m.key not in coverage],
             "unknown_units": unknown,
         }
+
+    # ---- circadian windows -------------------------------------------------
+
+    async def circadian_windows(self, start: date, end: date) -> list[dict[str, Any]]:
+        days = _date_range(start, end)
+        stored = await _gather(self._get(f"windows/{day}.json") for day in days)
+        out: list[dict[str, Any]] = []
+        for day, raw in zip(days, stored, strict=True):
+            if not raw:
+                continue
+            found = sorted(
+                (Window.model_validate(x) for x in raw.values()),
+                key=lambda w: (w.start, w.activity),
+            )
+            newest: dict[str, datetime] = {}
+            for w in found:
+                newest[w.activity] = max(newest.get(w.activity, w.collected_at), w.collected_at)
+            out.append(
+                {
+                    "date": day.isoformat(),
+                    "windows": [
+                        {
+                            "activity": w.activity,
+                            "start": self._local(w.start),
+                            "forecast_at": self._local(w.collected_at),
+                            "latest": w.collected_at == newest[w.activity],
+                        }
+                        for w in found
+                    ],
+                }
+            )
+        return out
 
     # ---- heartbeats ------------------------------------------------------
 

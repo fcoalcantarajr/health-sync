@@ -256,6 +256,7 @@ class Phone:
         self.lose_connection_after: int | None = None  # requests of a run that get through
         self.has_actions_app = True
         self.workouts: list[dict[str, str]] = []  # what the Actions app finds, newest first
+        self.files: dict[str, str] = {}  # iCloud Drive > Shortcuts, by name
 
     def run(self, plist: dict[str, Any], given: str = "") -> str | None:
         """Return what the shortcut outputs, if anything."""
@@ -365,6 +366,15 @@ class Phone:
                         self.notices.append("Actions não está instalado")
                         return None
                     result = self.workouts[: params["WFContentItemLimitNumber"]]
+                case "documentpicker.open":
+                    assert params["WFFile"]["fileLocation"]["WFFileLocationType"] == "Shortcuts"
+                    name = params["WFGetFilePath"]
+                    if name not in self.files and params["WFFileErrorIfNotFound"]:
+                        self.notices.append("Arquivo não encontrado")
+                        return None
+                    result = self.files.get(name)
+                case "detect.text":
+                    result = read(params["WFInput"]["Value"])
                 case "text.combine":
                     result = "\n".join(read(params["text"]["Value"]))
                 case "downloadurl":
@@ -732,3 +742,54 @@ def test_command_adds_workouts_only_when_asked(signed: list[list[str]], tmp_path
 
     assert not finds_workouts()
     assert finds_workouts("--workouts")
+
+
+# ---- circadian windows, from a file in iCloud Drive ------------------------------------
+
+WINDOWS_CSV = (
+    "collected_at,activity,optimal_start\n"
+    '2026-12-14T06:00:00-03:00,"Study",2026-12-14T10:00:00-03:00\n'
+    '2026-12-14T06:00:00-03:00,"Nap",2026-12-14T14:00:00-03:00\n'
+)
+
+
+def test_without_a_file_name_no_file_is_read() -> None:
+    assert "documentpicker" not in json.dumps(build(URL).plist())
+
+
+def test_the_windows_file_goes_last_and_whole(phone: Phone, store: MemoryStore) -> None:
+    phone.files["janelas.csv"] = WINDOWS_CSV
+    phone.run(build(URL, windows_file="janelas.csv").plist())
+    assert phone.notices == []
+    day = json.loads(store.objects["windows/2026-12-14.json"])
+    assert sorted(w["activity"] for w in day.values()) == ["Nap", "Study"]
+    assert status(store)["by_type"]["windows"]["samples"] == 2
+    assert "last_full_sync_at" in status(store)
+
+
+def test_a_missing_windows_file_is_skipped_quietly(phone: Phone, store: MemoryStore) -> None:
+    phone.run(build(URL, windows_file="janelas.csv").plist())
+    assert phone.notices == []
+    assert not any(key.startswith("windows/") for key in store.objects)
+    assert "last_full_sync_at" in status(store)
+
+
+def test_an_automatic_run_skips_windows_that_came_in_whole(phone: Phone) -> None:
+    phone.files["janelas.csv"] = WINDOWS_CSV
+    plist = build(URL, workouts=True, windows_file="janelas.csv").plist()
+    phone.workouts = [walk("2026-12-14T18:00:00-03:00", "2026-12-14T18:30:00-03:00")]
+    phone.run(plist)
+    sent = len(phone.requests)
+    phone.run(plist, given="auto")
+    assert phone.requests[sent:] == ["GET /ingest/recent"]
+
+
+def test_command_reads_the_windows_file_only_when_asked(
+    signed: list[list[str]], tmp_path: Path
+) -> None:
+    def reads_file(*extra: str) -> bool:
+        main(["--url", URL, "--out", str(tmp_path), *extra])
+        return b"janelas.csv" in (tmp_path / "Health Sync.shortcut").read_bytes()
+
+    assert not reads_file()
+    assert reads_file("--windows-file", "janelas.csv")
