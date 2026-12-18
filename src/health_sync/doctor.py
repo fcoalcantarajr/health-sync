@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import getpass
 import json
 import os
+import subprocess
 import zipfile
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -661,6 +663,38 @@ def _days(text: str) -> int:
     return days
 
 
+def secret_address_works(url: str) -> int:
+    """How many tools the secret address lists, with no header, as ChatGPT will ask."""
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    try:
+        with urlopen(Request(url, json.dumps(body).encode(), headers), timeout=120) as answer:
+            return len(json.load(answer)["result"]["tools"])
+    # `from None`: the cause quotes the address, and the address is the password.
+    except HTTPError as error:
+        why = "o servidor recusou o endereço" if error.code in (401, 403) else "erro do servidor"
+        hint = "o deploy com o endereço secreto já terminou?"
+        raise NoAccess(f"{why} (HTTP {error.code}); {hint}") from None
+    except (URLError, TimeoutError, ConnectionError):
+        raise NoAccess("o servidor não respondeu") from None
+    except (ValueError, KeyError, TypeError):
+        raise NoAccess("a resposta não é a do health-sync") from None
+
+
+def copy_secret_address(url: str, token: str, copy: Callable[[str], None]) -> str:
+    """Checks the address for clients without headers and copies it; never shows it."""
+    from health_sync.app import secret_path
+
+    address = f"{url}/mcp/{secret_path(token)}"
+    tools = secret_address_works(address)
+    copy(address)
+    return f"Endereço copiado. Ele responde sem senha e lista {tools} ferramentas: cole no ChatGPT."
+
+
+def _pbcopy(text: str) -> None:
+    subprocess.run(["pbcopy"], input=text.encode(), check=True)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """Exits with 0 if nothing needs attention, 1 if something does, 2 without access."""
     parser = argparse.ArgumentParser(prog="health-sync", description="Tools for the owner's Mac.")
@@ -675,8 +709,22 @@ def main(argv: Sequence[str] | None = None) -> None:
     proof = doctor.add_mutually_exclusive_group()
     proof.add_argument("--reference", type=Path, help="JSON with days copied from the Health app")
     proof.add_argument("--export", type=Path, help="the zip that the Health app exported")
+    secret = commands.add_parser(
+        "secret-url", help="copy the MCP address for clients that cannot send a header"
+    )
+    secret.add_argument("--url", type=service_address, required=True, help="https://host")
     args = parser.parse_args(argv)
     token = os.environ.get("MCP_TOKEN", "")
+    if args.command == "secret-url":
+        token = token or getpass.getpass("MCP_TOKEN (não aparece ao digitar): ")
+        if not token:
+            parser.error("falta o MCP_TOKEN")
+        try:
+            print(copy_secret_address(args.url, token, _pbcopy))
+        except NoAccess as error:
+            print(f"Não copiei: {error}")
+            raise SystemExit(2) from None
+        return
     if args.url and not token:
         parser.error("put MCP_TOKEN in the environment")
     skip_file = args.skip_file or (SKIP_FILE if SKIP_FILE.exists() else None)

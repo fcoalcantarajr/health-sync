@@ -4,7 +4,7 @@ Instruções para qualquer agente de código (Codex, Claude Code, Copilot, Gemin
 
 ## O que é
 
-Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_TOKEN`). O serviço grava num bucket S3 do Railway um JSON por tipo por dia local e expõe os dados, somente leitura, por MCP em `/mcp` (Bearer `MCP_TOKEN`).
+Um Atalho do iOS lê o Apple Health e envia por `POST /ingest` (Bearer `INGEST_TOKEN`). O serviço grava num bucket S3 do Railway um JSON por tipo por dia local e expõe os dados, somente leitura, por MCP em `/mcp` (Bearer `MCP_TOKEN`) ou em `/mcp/<segredo>`, um endereço que é a própria senha, para o ChatGPT, que não manda cabeçalho. O segredo sai do `MCP_TOKEN` (`secret_path`), nunca aparece no log de acesso, e `uv run health-sync secret-url` o copia sem mostrá-lo.
 
 | Arquivo | Papel |
 |---|---|
