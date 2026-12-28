@@ -52,6 +52,7 @@ MAX_HR_POINTS = 120
 MAX_HEARTBEAT_DAYS = 7
 MAX_HEARTBEAT_SERIES = 100
 SESSION_GAP = timedelta(hours=1)
+FORECAST_STALE = timedelta(hours=24)  # a circadian app forecasts several times a day
 MERGE_WINDOW = 15 * 60  # seconds; see merged_sum
 HEART_GAP = 45.0  # seconds; see _time_weighted
 TrendStat = Literal["value", "min", "max"]
@@ -1158,13 +1159,39 @@ class HealthService:
             "status": status,
             "coverage": coverage,
             "heartbeats": _coverage(beats) if beats else None,
+            "circadian_forecasts": await self._forecast_age(),
             "no_data": [m.key for m in metrics if m.key not in coverage],
             "unknown_units": unknown,
         }
 
     # ---- circadian windows -------------------------------------------------
 
-    async def circadian_windows(self, start: date, end: date) -> list[dict[str, Any]]:
+    async def _forecast_age(self) -> dict[str, Any] | None:
+        """When the newest forecast was given, and whether that is too long ago."""
+        # A forecast is for a day from the one before it was given to two days after, so the
+        # newest one is in the last four files, though not always in the very last.
+        days = _days_on_file(await self._list("windows/"))[-4:]
+        stored = await _gather(self._get(f"windows/{day}.json") for day in days)
+        given = [
+            Window.model_validate(x).collected_at for raw in stored for x in (raw or {}).values()
+        ]
+        if not given:
+            return None
+        last = max(given)
+        age: dict[str, Any] = {
+            "last_forecast_at": self._local(last),
+            "stale": datetime.now(self._tz) - last > FORECAST_STALE,
+        }
+        if age["stale"]:
+            age["warning"] = (
+                "No forecast newer than 24 hours: tell the user. Either the app's own shortcut "
+                "stopped collecting, or the automation runs a Health Sync shortcut that does "
+                "not send the forecasts."
+            )
+        return age
+
+    async def circadian_windows(self, start: date, end: date) -> dict[str, Any]:
+        """The forecasts of each day, after how old the newest of all is, whatever the days."""
         days = _date_range(start, end)
         stored = await _gather(self._get(f"windows/{day}.json") for day in days)
         out: list[dict[str, Any]] = []
@@ -1192,7 +1219,8 @@ class HealthService:
                     ],
                 }
             )
-        return out
+        age = await self._forecast_age() or {"last_forecast_at": None, "stale": False}
+        return {**age, "days": out}
 
     # ---- heartbeats ------------------------------------------------------
 

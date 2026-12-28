@@ -90,6 +90,8 @@ uv run python -m health_sync.shortcut --url https://<serviço> --out ~/Downloads
 - O atalho manda o arquivo inteiro, por último. O servidor guarda cada atividade e hora uma vez só, no dia da hora sugerida, então reenviar não duplica nada.
 - Sem o arquivo, o atalho pula esse envio sem aviso. Um arquivo com uma linha estragada é recusado inteiro, e o aviso no fim diz só o número da linha.
 - `get_circadian_windows` mostra as previsões de um dia ou de um período. São recomendações do app, não medidas do Saúde. Se o app mudou a previsão durante o dia, as duas aparecem, e `latest` marca a mais nova.
+- Se a previsão mais nova tem mais de 24 horas, a resposta vem com `stale` e um aviso, e o `doctor` pede atenção. Ou a coleta do outro atalho parou, ou a automação roda uma cópia do `Health Sync` que não manda o arquivo.
+- **Depois de importar uma versão nova, confira a automação.** Ela continua ligada à cópia antiga, que pode ter virado `Health Sync 2`, e o resto dos dados segue chegando como se nada faltasse. Abra a automação, escolha o atalho novo e apague a cópia antiga. `shortcut_version`, em `get_health_overview`, diz qual rodou por último.
 
 O gatilho precisa disparar com o iPhone desbloqueado, porque bloqueado o iOS não deixa ler o Saúde: uma automação de **Hora do Dia** não enviou nada. Para testar, abra o app no próprio iPhone: aberto pelo Espelhamento do iPhone, ele não disparou a automação.
 

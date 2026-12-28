@@ -174,6 +174,8 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         `unknown_units` lists the metrics with readings in a unit this service cannot convert.
         Those readings are left out of the daily numbers; get_samples shows them as they came.
         `heartbeats` is the coverage of get_heartbeats, null without any.
+        `circadian_forecasts` says when get_circadian_windows got its newest forecast, null
+        without any. When `stale`, no forecast came in the last 24 hours: tell the user.
         """
         return await service.overview()
 
@@ -294,14 +296,14 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         return await service.latest(metric)
 
     @server.tool(annotations=READ_ONLY)
-    async def get_circadian_windows(
-        start_date: str, end_date: str | None = None
-    ) -> list[dict[str, Any]]:
+    async def get_circadian_windows(start_date: str, end_date: str | None = None) -> dict[str, Any]:
         """Best times to start each activity, by day, as a circadian rhythm app forecast them.
 
         These are the app's predictions, not anything Health measured. The app
         may revise a forecast during the day: `forecast_at` says when it gave each one, and
         `latest` marks the newest for that activity. Only days with forecasts come.
+        `last_forecast_at` is the newest forecast of all, whatever the days asked for. When it
+        is over 24 hours old, `stale` is true and a `warning` comes: tell the user.
 
         Args:
             start_date: First day, YYYY-MM-DD.

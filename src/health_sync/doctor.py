@@ -40,7 +40,7 @@ from health_sync.apple_export import (
 )
 from health_sync.metrics import METRICS, MetricKey
 from health_sync.models import IngestPayload
-from health_sync.service import MAX_RANGE_DAYS, HealthService
+from health_sync.service import FORECAST_STALE, MAX_RANGE_DAYS, HealthService
 from health_sync.shortcut import GROUPS, RECENT_MINUTES, SKIP_FILE, VERSION, read_skips
 from health_sync.store import MemoryStore
 
@@ -424,6 +424,20 @@ def check_groups(
             yield Finding(name, "inconclusivo", why, "repita com uma execução isolada")
 
 
+def check_forecasts(overview: Mapping[str, Any], now: datetime) -> Iterator[Finding]:
+    """How old the newest circadian forecast is. Nothing without any: they are optional."""
+    forecasts = overview.get("circadian_forecasts")
+    if not forecasts:
+        return
+    moment = _moment(forecasts["last_forecast_at"])
+    when = f"{moment.astimezone(now.tzinfo):%d/%m %H:%M}, {_ago(moment, now)}"
+    if now - moment > FORECAST_STALE:
+        action = "veja se a automação roda o atalho atual e se a coleta do outro app continua"
+        yield Finding("Última previsão circadiana", "atenção", when, action)
+    else:
+        yield Finding("Última previsão circadiana", "ok", when)
+
+
 def check_contents(overview: Mapping[str, Any], skip: frozenset[str] | None) -> Iterator[Finding]:
     """Types the Shortcut sends that the server does not have, or cannot read."""
     sent = {kind for group in GROUPS for kind in group} - (skip or frozenset())
@@ -612,7 +626,9 @@ def examine(
             access = Finding("Acesso ao servidor", "inconclusivo", why, "use --url para a de agora")
         findings = [access]
         findings += check_versions(status)
-        findings += check_times(status, (now or datetime.now(zone)).astimezone(zone))
+        moment = (now or datetime.now(zone)).astimezone(zone)
+        findings += check_times(status, moment)
+        findings += check_forecasts(overview, moment)
         contents = list(check_contents(overview, skip))
     except NoAccess as error:
         action = "confira o endereço, MCP_TOKEN e a rede; nada mais foi verificado"
