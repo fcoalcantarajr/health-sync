@@ -531,3 +531,18 @@ def test_the_report_counts_the_states() -> None:
     text = report([Finding("A", "ok", "x"), Finding("B", "atenção", "y", "z")])
     assert text.splitlines()[-1] == "1 ok, 1 atenção, 0 inconclusivo"
     assert "    próximo passo: z" in text
+
+
+@pytest.mark.parametrize(("hours", "state"), [(24, "ok"), (25, "atenção")])
+def test_an_old_circadian_forecast_needs_attention(hours: int, state: str) -> None:
+    last = (NOW - timedelta(hours=hours)).isoformat()
+    seen = overview({}, circadian_forecasts={"last_forecast_at": last, "stale": hours > 24})
+    (found,) = [
+        x for x in examine(answering(seen), now=NOW) if x.item == "Última previsão circadiana"
+    ]
+    assert found.state == state
+
+
+def test_without_circadian_forecasts_the_doctor_says_nothing_of_them() -> None:
+    items = {x.item for x in examine(answering(overview({})), now=NOW)}
+    assert "Última previsão circadiana" not in items

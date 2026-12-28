@@ -26,6 +26,7 @@ O resultado não traz token, endereço nem valores, mas fala da sua saúde: **n�
   qual está instalada no iPhone.
 - **Último recebimento e última conclusão:** são coisas diferentes. Um envio que parou no meio muda o
   primeiro e não a segunda.
+- **Última previsão circadiana**, para quem manda esse arquivo: pede atenção com mais de 24 horas.
 - **Tipos sem dado e unidades desconhecidas.** Quem não tem algum tipo usa a lista
   `local/skip-types.txt`, a mesma do gerador do atalho, ou `--skip-file`.
 

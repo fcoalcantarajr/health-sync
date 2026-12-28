@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from datetime import date
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -33,7 +33,7 @@ def ingest(service: HealthService, text: str) -> dict[str, int]:
 def windows(service: HealthService, first: str, last: str) -> list[dict]:
     return asyncio.run(
         service.circadian_windows(date.fromisoformat(first), date.fromisoformat(last))
-    )
+    )["days"]
 
 
 @pytest.fixture
@@ -109,6 +109,41 @@ def test_the_overview_and_the_status_tell_the_windows_apart(service: HealthServi
     assert "circadian_windows" not in overview["no_data"]
 
 
+def given(ago: timedelta, for_day: timedelta) -> str:
+    now = datetime.now(TZ).replace(microsecond=0)
+    return f'{(now - ago).isoformat()},"Study",{(now + for_day).isoformat()}'
+
+
+@pytest.mark.parametrize(("hours", "stale"), [(23, False), (25, True)])
+def test_a_newest_forecast_over_a_day_old_is_flagged(
+    service: HealthService, hours: int, stale: bool
+) -> None:
+    # The newest forecast is for today, and an older one already has a file for tomorrow.
+    newest = timedelta(hours=hours)
+    ingest(
+        service,
+        csv(
+            given(timedelta(hours=40), timedelta(days=1)),
+            given(newest, timedelta(0)),
+        ),
+    )
+    # A range without forecasts still tells: that is when someone asks what happened.
+    answer = asyncio.run(service.circadian_windows(date(2020, 1, 1), date(2020, 1, 2)))
+    assert answer["days"] == []
+    overview = asyncio.run(service.overview())["circadian_forecasts"]
+    for found in (answer, overview):
+        age = datetime.now(TZ) - datetime.fromisoformat(found["last_forecast_at"])
+        assert newest <= age < newest + timedelta(minutes=1)
+        assert found["stale"] is stale
+        assert ("warning" in found) is stale
+
+
+def test_without_any_forecast_there_is_nothing_to_flag(service: HealthService) -> None:
+    answer = asyncio.run(service.circadian_windows(date(2026, 12, 14), date(2026, 12, 14)))
+    assert answer == {"last_forecast_at": None, "stale": False, "days": []}
+    assert asyncio.run(service.overview())["circadian_forecasts"] is None
+
+
 def test_the_tool_answers_over_mcp() -> None:
     store = MemoryStore()
     with TestClient(build_app(Settings("in", "out"), store)) as client:
@@ -146,5 +181,5 @@ def test_the_tool_answers_over_mcp() -> None:
         )
     result = called.json()["result"]
     assert result.get("isError") is not True, result
-    day = json.loads(result["content"][0]["text"])
+    (day,) = result["structuredContent"]["days"]
     assert day["windows"][0]["activity"] == "Study"
