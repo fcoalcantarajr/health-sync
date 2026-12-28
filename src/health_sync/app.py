@@ -18,10 +18,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import ValidationError
+from starlette.background import BackgroundTask
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from health_sync.embalo import Embalo
 from health_sync.metrics import MetricKey
 from health_sync.models import IngestPayload
 from health_sync.service import HealthService, TrendStat
@@ -36,16 +38,23 @@ class Settings:
     ingest_token: str
     mcp_token: str
     timezone: str = "America/Fortaleza"
+    embalo_url: str | None = None
+    embalo_key: str | None = None
 
     @classmethod
     def from_env(cls) -> Settings:
         missing = [n for n in ("INGEST_TOKEN", "MCP_TOKEN") if not os.environ.get(n)]
         if missing:
             raise RuntimeError(f"missing environment variables: {', '.join(missing)}")
+        embalo_url, embalo_key = (os.environ.get(n) or None for n in ("EMBALO_URL", "EMBALO_KEY"))
+        if bool(embalo_url) != bool(embalo_key):
+            raise RuntimeError("EMBALO_URL and EMBALO_KEY must be set together")
         return cls(
             ingest_token=os.environ["INGEST_TOKEN"],
             mcp_token=os.environ["MCP_TOKEN"],
             timezone=os.environ.get("TZ_NAME", "America/Fortaleza"),
+            embalo_url=embalo_url,
+            embalo_key=embalo_key,
         )
 
 
@@ -150,7 +159,11 @@ def explained() -> Iterator[None]:
 
 
 def build_app(settings: Settings, store: Store) -> ASGIApp:
-    service = HealthService(store, ZoneInfo(settings.timezone))
+    tz = ZoneInfo(settings.timezone)
+    service = HealthService(store, tz)
+    embalo = None
+    if settings.embalo_url and settings.embalo_key:
+        embalo = Embalo(settings.embalo_url, settings.embalo_key, tz)
     server = MCPServer(
         name="health-sync",
         instructions=(
@@ -359,8 +372,13 @@ def build_app(settings: Settings, store: Store) -> ASGIApp:
         result = await service.ingest(payload)
         # The Shortcut can test a plain word more reliably than a field of a JSON answer.
         if request.query_params.get("reply") == "text":
-            return PlainTextResponse("accepted")
-        return JSONResponse({"ok": True, **result})
+            response: Response = PlainTextResponse("accepted")
+        else:
+            response = JSONResponse({"ok": True, **result})
+        if embalo and payload.workouts:
+            # After the answer: the Shortcut does not wait for Embalo, nor fail with it.
+            response.background = BackgroundTask(embalo.notify, payload.workouts)
+        return response
 
     @server.custom_route("/ingest/recent", methods=["GET"])
     async def recent_sync(request: Request) -> Response:

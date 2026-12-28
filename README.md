@@ -42,6 +42,7 @@ Ferramentas MCP: `get_health_overview`, `get_daily_summary`, `get_weekly_summary
 | `INGEST_TOKEN`, `MCP_TOKEN` | gerar aleatórios e distintos |
 | `TZ_NAME` | opcional, padrão `America/Fortaleza` |
 | `BUCKET`, `ENDPOINT`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, `REGION` | referências ao bucket do Railway |
+| `EMBALO_URL`, `EMBALO_KEY` | opcionais, sempre as duas: o endereço do Embalo e a chave *Protection Bypass for Automation* do projeto dele na Vercel. Com elas, cada envio com treinos avisa o Embalo dos dias treinados, sem mais nenhum dado |
 | `PORT` | injetada pelo Railway |
 
 ## Desenvolvimento
